@@ -7125,7 +7125,7 @@ class QuickPage {
     shortcuts_.Spacing(7.2);
     C::Grid::SetColumn(shortcuts_, 2);
     row.Children().Append(shortcuts_);
-    display_ = ShortcutButton(sound::QuickShortcut::Display, 16);
+    display_ = ShortcutButton(sound::QuickShortcut::Display);
     NightButton();
     shortcutButtons_.clear();
     visibleShortcuts_.clear();
@@ -9508,7 +9508,7 @@ namespace native {
 // partially constructed `this`. Pattern validated in ControlCenter.pdb.
 using Focus = int(WINAPI *)(void *, void *);
 using Connect = int(WINAPI *)(void *, int, void *);
-inline Focus originalPageFocus = nullptr;
+inline Focus originalViewFocus = nullptr, originalPageFocus = nullptr;
 inline Connect originalViewConnect = nullptr;
 inline std::atomic<int> discoveryState{0}; // 0 waiting, 1 installing, 2 ready, 3 failed
 inline std::mutex discoveryMutex;
@@ -9542,6 +9542,11 @@ inline void Discovered(void *object, bool deferred) noexcept {
   }
   insideDiscovery = false;
 }
+inline int WINAPI ViewFocus(void *self, void *args) {
+  auto result = originalViewFocus(self, args);
+  Discovered(self, false);
+  return result;
+}
 inline int WINAPI PageFocus(void *self, void *args) {
   auto result = originalPageFocus(self, args);
   Discovered(self, false);
@@ -9559,10 +9564,16 @@ inline bool HookControlCenter(HMODULE controlCenter, bool applyNow) {
   int expected = 0;
   if (!discoveryState.compare_exchange_strong(expected, 1))
     return expected != 3;
-  // These entry points discover the Quick Settings view and the Sound page.
-  // Adding extra hooks here can make Windhawk reject a usable catalog cache
-  // and require the PDB even if the extra hooks are marked optional.
+  // Connect discovers newly created views before their first display. Focus
+  // also discovers an existing view when the mod is enabled or reloaded after
+  // InitializeComponent has already run. Keep both required: without Focus,
+  // no Runtime exists to observe subsequent openings of that existing view.
+  // The online symbol cache must contain all three entries; older cache files
+  // fall back to the matching PDB rather than silently losing late discovery.
   WindhawkUtils::SYMBOL_HOOK controlCenterDllHooks[] = {
+      {{LR"(public: virtual int __cdecl winrt::impl::produce<struct winrt::ControlCenter::implementation::ControlCenterView,struct winrt::Windows::UI::Xaml::Controls::IControlOverrides>::OnGotFocus(void *))"},
+       &originalViewFocus,
+       ViewFocus},
       {{LR"(public: virtual int __cdecl winrt::impl::produce<struct winrt::ControlCenter::implementation::ControlCenterView,struct winrt::Windows::UI::Xaml::Markup::IComponentConnector>::Connect(int,void *))"},
        &originalViewConnect,
        ViewConnect},
@@ -9572,7 +9583,7 @@ inline bool HookControlCenter(HMODULE controlCenter, bool applyNow) {
   };
   bool ok = WindhawkUtils::HookSymbols(controlCenter, controlCenterDllHooks,
                                        ARRAYSIZE(controlCenterDllHooks), &shellSymbolOptions) &&
-            originalViewConnect && originalPageFocus;
+            originalViewFocus && originalViewConnect && originalPageFocus;
   if (ok)
     HookQuickRows(controlCenter);
   if (ok && applyNow)

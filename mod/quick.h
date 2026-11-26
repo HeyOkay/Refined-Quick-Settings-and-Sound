@@ -376,7 +376,7 @@ class QuickPage {
     shortcuts_.Spacing(7.2);
     C::Grid::SetColumn(shortcuts_, 2);
     row.Children().Append(shortcuts_);
-    display_ = ShortcutButton(sound::QuickShortcut::Display, 16);
+    display_ = ShortcutButton(sound::QuickShortcut::Display);
     NightButton();
     shortcutButtons_.clear();
     visibleShortcuts_.clear();
