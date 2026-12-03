@@ -78,9 +78,9 @@ The interface is available in English, Russian, Spanish, German, Brazilian Portu
 
 ## Screenshots
 
-![Quick Settings](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/quick-settings.png?v=0.9.13)
+![Quick Settings](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/04d3fa2d26a3f84c39216328afc8a73ec8d46dc0/docs/assets/quick-settings.png)
 
-![Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/sound.png?v=0.9.13)
+![Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/04d3fa2d26a3f84c39216328afc8a73ec8d46dc0/docs/assets/sound.png)
 
 ## Platforms
 

@@ -43,7 +43,7 @@ inline void HookDelay() {
   if (!xaml)
     return;
   // Windows.UI.Xaml.dll
-  WindhawkUtils::SYMBOL_HOOK windowsUiXamlDllHooks[] = {
+  WindhawkUtils::SYMBOL_HOOK hooks[] = {
       {{L"?OnOwnerEnterInternal@ToolTipService@DirectUI@@CAJPEAUIInspectable@@0W4AutomaticToolTipInputMode@2@@Z"},
        &originalEnter, OwnerEntered, true},
       {{L"?GetInitialShowDelay@ToolTipService@DirectUI@@CAJW4AutomaticToolTipInputMode@2@EPEAUTimeSpan@Foundation@Windows@@@Z"},
@@ -57,8 +57,7 @@ inline void HookDelay() {
       .noUndecoratedSymbols = TRUE,
       .onlineCacheUrl = L"",
   };
-  if (!WindhawkUtils::HookSymbols(xaml, windowsUiXamlDllHooks,
-                                 ARRAYSIZE(windowsUiXamlDllHooks), &options) ||
+  if (!WindhawkUtils::HookSymbols(xaml, hooks, ARRAYSIZE(hooks), &options) ||
       !originalEnter || !originalDelay)
     Wh_Log(L"Native slider hover delay override unavailable");
 }
