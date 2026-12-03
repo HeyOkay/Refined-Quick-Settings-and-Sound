@@ -18,6 +18,7 @@ Everything runs inside the shell's own panels (ShellHost). The system Acrylic, f
 - **Display brightness** uses the Windows slider in the default **Auto** mode and falls back to DDC/CI on compatible monitors with DDC/CI enabled. **Disable** hides the brightness row.
 - The mod places Night light and Display settings beside the brightness slider. If the native slider cannot be moved, Windows keeps its original row. Night light uses the native quick action when available and opens Night light settings otherwise.
 - On devices with a battery, the battery button moves into the **Settings** row.
+- In HDR mode on an external monitor, the added brightness slider adjusts Windows SDR-content brightness (80–480 nits). It does not change HDR peak brightness. The native built-in-display slider remains preferred when available.
 
 - **Rows of tiles** sets 1–4 rows per page with Windows pagination. If the mod cannot recognize the tile grid layout, Windows uses its default row count.
 - **Tile shape** rounds the outer edges of Quick Settings tiles in **Pills** mode.
@@ -33,6 +34,7 @@ Everything runs inside the shell's own panels (ShellHost). The system Acrylic, f
 - **Spatial sound** controls whether the spatial audio menu appears. It is on by default.
 - **Sound field shape** rounds the closed output, input and spatial sound selectors in **Pills** mode.
 - Volume sliders show the new value when dragged or scrolled. The default wheel step is 2 percentage points.
+- Slider value tooltips use compact native controls with Windows themes and animations.
 - Press a volume number to set that slider to 100. The app icon mutes or restores the app.
 - **Hide from the volume mixer** takes app names or executable names, one per row. Hidden apps keep playing audio.
 
@@ -45,6 +47,12 @@ Everything runs inside the shell's own panels (ShellHost). The system Acrylic, f
 - **Alternative icons** includes the animated volume and wired network icons from the original mod. Each location has its own switch. Switching one off uses the Windows icon there.
 
 The interface is available in English, Russian, Spanish, German, Brazilian Portuguese and Simplified Chinese.
+
+## Screenshots
+
+![Quick Settings](docs/assets/quick-settings.png)
+
+![Sound](docs/assets/sound.png)
 
 ## Compatibility
 
@@ -73,10 +81,16 @@ Requires Python 3 and an installed Windhawk (`build.ps1` uses `C:/Program Files/
 cd mod
 .\build.ps1
 .\test-model.ps1
+.\test-brightness.ps1
+.\test-tooltips.ps1
 ```
 
 `build.ps1` first runs `package.py`, which assembles `mod/dist/refined-quick-settings-and-sound.wh.cpp`, a single file for the Windhawk editor. Edit the sources in `mod/`, not `dist`. `mod/test-model.ps1` checks the model logic and property interfaces. Panel opening timing: `tools/measure-panel-open.ps1`.
 
+`test-brightness.ps1` checks HDR conversion and backend selection without changing display settings. `test-tooltips.ps1` checks callback cleanup using real Windows sliders in an isolated process without opening a panel.
+
 ## Licenses
+
+Contributions by [CTravkin](https://github.com/CTravkin).
 
 The mod is [GPL-3.0-only](LICENSE). The UI-thread dispatch technique follows m417z's Notification Center Styler (GPL-3.0); the hidden-apps parser is adapted from the Sound Output Direct and Taller mod. Lucide icons are ISC licensed, see [third-party notices](docs/THIRD-PARTY-NOTICES.md) and `mod/LUCIDE-LICENSE.txt`.

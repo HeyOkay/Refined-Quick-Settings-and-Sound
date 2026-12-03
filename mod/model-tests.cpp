@@ -205,6 +205,37 @@ int main() {
       }
       std::puts("PASS: microphone failures back off and stop polling after recovery or unsupported results");
     }
+    if (sound::FittedGlyphSize(1.) != 16 || sound::FittedGlyphSize(1.1) != 16 ||
+        sound::FittedGlyphSize(1.249) != 16 || sound::FittedGlyphSize(1.25) != 13.6 ||
+        sound::FittedGlyphSize(1.5) != 13.6 || sound::FittedGlyphSize(2.) != 13.6) {
+      std::puts("FAIL: fitted glyph size must change only at 125 percent scale");
+      return 18;
+    }
+    std::puts("PASS: fitted glyphs retain native size below 125 percent scale");
+
+    if (!sound::BatteryFooterAction(L"Microsoft.QuickAction.PowerBattery", L"", false) ||
+        !sound::BatteryFooterAction(L"", L"ms-settings:batterysaver", false) ||
+        !sound::BatteryFooterAction(L"", L"", true) ||
+        sound::BatteryFooterAction(L"Microsoft.QuickAction.WiFi", L"", true) ||
+        sound::BatteryFooterAction(L"", L"ms-settings:network-wifi", false) ||
+        sound::BatteryFooterAction(L"", L"", false)) {
+      std::puts("FAIL: only battery footer commands may move into Quick Settings");
+      return 17;
+    }
+    std::puts("PASS: battery footer rejects Wi-Fi, unknown and empty commands");
+    for (double scale : {1., 1.25, 1.5, 2.}) {
+      for (double top : {0., .4, 12.5, 27.2}) {
+        double baseline = 14.7, target = 15.2;
+        auto correction = sound::BaselineCorrection(top, baseline, target, scale);
+        auto actual = (top + baseline + correction) * scale;
+        if (std::abs(actual - std::round(actual)) > 1e-8 ||
+            std::abs(actual - (top + target) * scale) > .500001) {
+          std::puts("FAIL: text baseline is not snapped to the physical pixel grid");
+          return 16;
+        }
+      }
+    }
+    std::puts("PASS: text baselines snap absolute positions at fractional display scales");
     auto soundRequest = native::SoundRequestToken(0xfffffff0, 1);
     if (soundRequest == native::SoundRequestToken(0xfffffff0, 2) ||
         native::SoundEventMatchesRequest(soundRequest, 0xffffffef) ||

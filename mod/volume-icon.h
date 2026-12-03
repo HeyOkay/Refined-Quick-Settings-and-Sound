@@ -63,15 +63,16 @@ class AnimatedVolume {
   ULONGLONG changedAt_ = 0;
   winrt::event_token loadedToken_{}, lostToken_{};
   U::AnimatedIcon loading_{nullptr};
+  double glyphSize_ = 16;
   static constexpr ULONGLONG transitionMs = 700; // QA_Volume transitions are shorter
   U::AnimatedIcon Make() {
     auto source = NativeVolumeSource();
     IInspectable inner{nullptr};
     auto icon = factory_.as<U::IAnimatedIconFactory>().CreateInstance(nullptr, inner);
-    // 16 DIP, the size of the shell's own icons.
+    // Keep the requested geometry when rebuilding the native animation.
     icon.Source(source);
-    icon.Width(16);
-    icon.Height(16);
+    icon.Width(glyphSize_);
+    icon.Height(glyphSize_);
     icon.MirroredWhenRightToLeft(false);
     icon.HorizontalAlignment(X::HorizontalAlignment::Center);
     icon.VerticalAlignment(X::VerticalAlignment::Center);
@@ -145,7 +146,7 @@ class AnimatedVolume {
   }
 
 public:
-  AnimatedVolume() {
+  explicit AnimatedVolume(double glyphSize = 16) : glyphSize_(glyphSize) {
     factory_ = NativeAnimatedFactory();
     statics_ = factory_.as<U::IAnimatedIconStatics>();
     icon_ = Make();
@@ -202,6 +203,17 @@ public:
     } catch (...) {
       Wh_Log(L"VolumeIconRedrawError %08X", winrt::to_hresult());
     }
+  }
+  void SetSize(double size) {
+    if (glyphSize_ == size)
+      return;
+    glyphSize_ = size;
+    // Fresh can keep the previous icon until its replacement has loaded.
+    for (auto const &child : host_.Children())
+      if (auto icon = child.try_as<U::AnimatedIcon>()) {
+        icon.Width(size);
+        icon.Height(size);
+      }
   }
   // Always the isolating Grid (the icon inside it is replaced).
   X::FrameworkElement Isolated() { return host_; }

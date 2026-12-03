@@ -186,6 +186,10 @@ inline IInspectable Resource(X::FrameworkElement root, PCWSTR name) {
     return app.Resources().Lookup(key);
   return nullptr;
 }
+inline double FittedGlyphSize(X::FrameworkElement const &owner) {
+  auto root = owner ? owner.XamlRoot() : nullptr;
+  return sound::FittedGlyphSize(root ? root.RasterizationScale() : 1.);
+}
 // Use the shell's symbol font, with the same volume glyphs it uses in the tray.
 // No SVG substitute or suppression of the native taskbar glyph is needed.
 inline C::FontIcon SymbolGlyph(X::FrameworkElement const &owner, wchar_t code, double size = 16) {
@@ -200,6 +204,11 @@ inline C::FontIcon SymbolGlyph(X::FrameworkElement const &owner, wchar_t code, d
   icon.VerticalAlignment(X::VerticalAlignment::Center);
   icon.IsHitTestVisible(false);
   return icon;
+}
+// The microphone fills more of the symbol em box than the speaker. Match its
+// visible size to the other row glyphs while preserving the native symbol font.
+inline C::FontIcon MicrophoneGlyph(X::FrameworkElement const &owner, bool muted = false) {
+  return SymbolGlyph(owner, muted ? 0xec54 : 0xe720, FittedGlyphSize(owner));
 }
 inline X::UIElement VolumeGlyph(X::FrameworkElement const &owner, int level, double size = 16) {
   auto active = SymbolGlyph(owner, level < 0 ? 0xe74f : 0xe992 + level, size);

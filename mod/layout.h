@@ -81,13 +81,13 @@ class SoundPage {
   X::Style pickerBase_{nullptr};
   std::shared_ptr<AnimatedVolume> masterAnimation_;
   sound::WheelVolume masterWheel_, microphoneWheel_;
-  VolumeToolTip volumeTip_;
   std::function<void()> volumeChanged_;
   bool preparing_ = false, prepared_ = false, rowsDirty_ = true;
   std::vector<std::pair<winrt::weak_ref<C::TextBlock>, M::TranslateTransform>> textBaselines_;
   sound::Audio audio_;
   bool sync_ = false, expanded_ = true, restoring_ = false;
   bool microphoneSync_ = false;
+  double fittedGlyphSize_ = 0;
   std::optional<bool> microphoneMuted_;
   std::wstring microphoneId_;
   unsigned long long microphonePending_ = 0;
@@ -283,17 +283,43 @@ class SoundPage {
     Set(text, X::UIElement::RenderTransformProperty(), transforms);
     textBaselines_.push_back({winrt::make_weak(text), optical});
   }
+  void FitChangedGlyphs() {
+    auto size = FittedGlyphSize(page_);
+    if (fittedGlyphSize_ == size)
+      return;
+    fittedGlyphSize_ = size;
+    for (auto const &menu : menus_)
+      if (menu->leadingIcon)
+        FitPickerRowGlyph(menu->leadingIcon);
+    if (microphoneMute_)
+      if (auto icon = microphoneMute_.Content().try_as<C::FontIcon>())
+        FitPickerRowGlyph(icon);
+    for (auto const &row : rows_) {
+      if (auto toggle = row->toggle.get())
+        FitMixerSystemGlyphs(toggle);
+      if (row->levelIcon)
+        row->levelIcon->SetSize(size);
+      if (row->levelMute)
+        if (auto icon = row->levelMute.Content().try_as<C::FontIcon>())
+          FitPickerRowGlyph(icon);
+    }
+  }
   void AlignTextBaselines() {
+    FitChangedGlyphs();
     auto root = page_.XamlRoot();
     double scale = root ? root.RasterizationScale() : 1.;
-    // The canonical browser's zero-height inline probe measures a 15.2 DIP
-    // baseline in its 14px body text at 125%. XAML BlockLineHeight scales its
-    // baseline instead. Correct that measured optical difference on whole
-    // physical pixels, keeping the line box and all hit targets unchanged.
+    // Keep the existing 15.2-DIP optical baseline for 14-DIP text, but round
+    // its absolute position. Rounding only the delta leaves a half-pixel error
+    // when a 19.6-DIP line box is centred at 125%.
+    auto reference = root ? root.Content().try_as<X::UIElement>() : nullptr;
+    if (!reference)
+      reference = page_;
     for (auto const &entry : textBaselines_)
       if (auto text = entry.first.get(); text && text.IsLoaded() && text.ActualHeight() > 0) {
         double target = 15.2 * text.FontSize() / 14.;
-        double delta = std::round((target - text.BaselineOffset()) * scale) / scale;
+        auto position = text.TransformToVisual(reference).TransformPoint({0, 0});
+        double top = position.Y - entry.second.Y();
+        double delta = sound::BaselineCorrection(top, text.BaselineOffset(), target, scale);
         if (std::abs(entry.second.Y() - delta) > .001)
           entry.second.Y(delta);
       }
@@ -314,9 +340,6 @@ class SoundPage {
     SliderLook{journal_, revoke_, thinSliders_}.Geometry(slider);
     ThinSlider(slider);
   }
-  // Optical offsets for flyout rows and the default closed picker. At 125%,
-  // 0.8 DIP corresponds to one physical pixel.
-  static constexpr double listGlyphDrop = .8, buttonGlyphRaise = .8;
   std::set<void *> thinSliders_;
   // Thin look: SliderLook. VM rows keep the right edge on the badge column.
   void ThinSlider(C::Slider const &slider) {
@@ -351,6 +374,33 @@ class SoundPage {
         });
       }
   }
+  void PickerRowText(C::TextBlock const &text) {
+    Set(text, C::TextBlock::FontSizeProperty(), winrt::box_value(14.));
+    Set(text, C::TextBlock::LineHeightProperty(), winrt::box_value(0.));
+    Set(text, C::TextBlock::LineStackingStrategyProperty(),
+        winrt::box_value(X::LineStackingStrategy::MaxHeight));
+    Set(text, C::TextBlock::TextLineBoundsProperty(), winrt::box_value(X::TextLineBounds::Tight));
+    Set(text, C::TextBlock::PaddingProperty(), winrt::box_value(X::Thickness{}));
+    Set(text, X::FrameworkElement::VerticalAlignmentProperty(),
+        winrt::box_value(X::VerticalAlignment::Center));
+  }
+  void FitPickerRowGlyph(C::FontIcon const &glyph) {
+    double size = FittedGlyphSize(page_);
+    if (glyph.FontSize() != size)
+      Set(glyph, C::FontIcon::FontSizeProperty(), winrt::box_value(size));
+    if (glyph.Width() != size)
+      Set(glyph, X::FrameworkElement::WidthProperty(), winrt::box_value(size));
+    if (glyph.Height() != size)
+      Set(glyph, X::FrameworkElement::HeightProperty(), winrt::box_value(size));
+    auto margin = glyph.Margin();
+    if (margin.Top != 0 || margin.Bottom != 0) {
+      margin.Top = margin.Bottom = 0;
+      Set(glyph, X::FrameworkElement::MarginProperty(), winrt::box_value(margin));
+    }
+    if (glyph.VerticalAlignment() != X::VerticalAlignment::Center)
+      Set(glyph, X::FrameworkElement::VerticalAlignmentProperty(),
+          winrt::box_value(X::VerticalAlignment::Center));
+  }
   void CompactRealized(std::shared_ptr<Menu> const &menu) {
     auto list = menu->list;
     if (!list)
@@ -369,14 +419,15 @@ class SoundPage {
           winrt::box_value(X::Thickness{0, 0, 0, i + 1 < list.Items().Size() ? 4. : 0.}));
       // A 1 px border is snapped to one physical pixel at this XamlRoot scale.
       // Include that transparent border in the content inset, not in the native
-      // presenter's background inset: 5 DIP above, 6 below.
+      // presenter's background inset. Symmetric padding keeps the shared glyph
+      // and cap-height text axis at the centre of the 32-DIP row.
       auto root = list.XamlRoot();
       if (!root)
         root = menu->button.XamlRoot();
       double border = 1. / (root ? root.RasterizationScale() : 1.);
       // 7 instead of 11 with the button 4 DIP narrower on each side (20 DIP from
       // the panel edges, like the SV mute/settings plates): glyph axes kept.
-      X::Thickness inset{7 + border, 5 + border, 7 + border, 6 + border};
+      X::Thickness inset{7 + border, 5 + border, 7 + border, 5 + border};
       Set(item, C::Control::PaddingProperty(), winrt::box_value(inset));
       Set(item, C::Control::HorizontalContentAlignmentProperty(),
           winrt::box_value(X::HorizontalAlignment::Stretch));
@@ -424,7 +475,7 @@ class SoundPage {
               Set(content, X::FrameworkElement::VerticalAlignmentProperty(),
                   winrt::box_value(X::VerticalAlignment::Stretch));
             }
-            TextLine(text, 19.);
+            PickerRowText(text);
             Set(text, C::TextBlock::TextTrimmingProperty(),
                 winrt::box_value(X::TextTrimming::CharacterEllipsis));
             Set(text, C::TextBlock::TextWrappingProperty(),
@@ -434,8 +485,9 @@ class SoundPage {
                 winrt::box_value(X::Thickness{menu == input_ ? 8. : 0., 0, 0, 0}));
             Set(text, X::FrameworkElement::VerticalAlignmentProperty(),
                 winrt::box_value(X::VerticalAlignment::Center));
-           } else if (menu->kind == MenuKind::Output &&
-                     text.Text().size() == 1 && Parent(text).template try_as<C::Grid>() &&
+           } else if (menu->kind != MenuKind::Input && text.Text().size() == 1 &&
+                     text.Text()[0] >= 0xe000 && text.Text()[0] <= 0xf8ff &&
+                     C::Grid::GetColumn(text) == 0 && Parent(text).template try_as<C::Grid>() &&
                      Parent(text).template as<C::Grid>().ColumnDefinitions().Size() == 3) {
             Set(text, X::FrameworkElement::WidthProperty(), winrt::box_value(16.));
             Set(text, X::FrameworkElement::HeightProperty(), winrt::box_value(16.));
@@ -449,10 +501,10 @@ class SoundPage {
             Set(parent.ColumnDefinitions().GetAt(0), C::ColumnDefinition::WidthProperty(),
                 winrt::box_value(X::GridLengthHelper::FromPixels(24)));
             if (!Named(parent, L"NativeSoundEndpointFontIcon")) {
-              auto glyph = SymbolGlyph(page_, text.Text()[0]);
+              auto glyph = SymbolGlyph(page_, text.Text()[0], FittedGlyphSize(page_));
               glyph.Name(L"NativeSoundEndpointFontIcon");
               glyph.FontFamily(text.FontFamily());
-              glyph.Margin({0, listGlyphDrop, 8, -listGlyphDrop});
+              glyph.Margin({0, 0, 8, 0});
               D::Binding binding;
               binding.Source(text);
               binding.Path(X::PropertyPath(L"Text"));
@@ -460,10 +512,22 @@ class SoundPage {
               Add(parent, glyph);
               Set(text, X::UIElement::OpacityProperty(), winrt::box_value(0.));
             }
-            if (item.IsSelected() && menu->leadingIcon)
+            if (menu->kind == MenuKind::Output && item.IsSelected() && menu->leadingIcon)
               menu->leadingIcon.Glyph(text.Text());
           }
         }
+        return false;
+      });
+      auto content = item.ContentTemplateRoot().try_as<X::FrameworkElement>();
+      if (!content)
+        content = item.Content().try_as<X::FrameworkElement>();
+      auto itemText = String(list.Items().GetAt(i));
+      Find(content, [&](auto const &element) {
+        if (auto glyph = element.template try_as<C::FontIcon>())
+          FitPickerRowGlyph(glyph);
+        if (auto text = element.template try_as<C::TextBlock>();
+            text && !itemText.empty() && text.Text() == itemText)
+          PickerRowText(text); // String-backed spatial providers need no TitleText name.
         return false;
       });
     }
@@ -604,13 +668,6 @@ class SoundPage {
         pickerShapeJournal_.Save(button, C::Control::PaddingProperty());
         button.Padding({0, 0, 0, 0});
       }
-      // The capsule centres its glyphs on both axes; the default picker's
-      // optical lift would move the leading glyph above the cap's centre.
-      auto icon = menu->leadingIcon;
-      if (icon && icon.Margin() != X::Thickness{}) {
-        pickerShapeJournal_.Save(icon, X::FrameworkElement::MarginProperty());
-        icon.Margin({});
-      }
       // Centre each end glyph on the outer cap's axis. The Button template
       // puts its border before Content, so account for that inset explicitly:
       // border.Left + leftColumn / 2 == height / 2 (and likewise on the right).
@@ -646,14 +703,18 @@ class SoundPage {
     X::Automation::AutomationProperties::SetName(m->button, nativeName.empty() ? name : nativeName.c_str());
     m->button.VerticalContentAlignment(X::VerticalAlignment::Center);
     auto g = Grid(L"17,*,12");
+    g.VerticalAlignment(X::VerticalAlignment::Center);
     wchar_t glyph = kind == MenuKind::Input     ? 0xe720
                     : kind == MenuKind::Spatial ? 0xe7f6
                                                 : 0xe7f5;
-    m->leadingIcon = SymbolGlyph(owner, glyph);
-    m->leadingIcon.Margin({0, -buttonGlyphRaise, 0, buttonGlyphRaise});
+    m->leadingIcon = SymbolGlyph(owner, glyph, FittedGlyphSize(owner));
+    m->leadingIcon.Margin({});
     g.Children().Append(m->leadingIcon);
     m->label = C::TextBlock();
-    TextLine(m->label, 19.6);
+    // Centre the font's cap-height/baseline area with the glyph and existing
+    // chevron. No browser baseline correction or fixed 19.6-DIP line box:
+    // those skew centred picker rows at fractional scales.
+    PickerRowText(m->label);
     m->label.TextTrimming(X::TextTrimming::CharacterEllipsis);
     m->label.TextWrapping(X::TextWrapping::NoWrap);
     m->label.VerticalAlignment(X::VerticalAlignment::Center);
@@ -835,8 +896,8 @@ class SoundPage {
         auto grid = Grid(L"16,*");
         grid.Tag(winrt::box_value(device.id));
         {
-          auto mic = SymbolGlyph(page_, 0xe720);
-          mic.Margin({0, listGlyphDrop, 0, -listGlyphDrop});
+          auto mic = MicrophoneGlyph(page_);
+          mic.Margin({});
           grid.Children().Append(mic);
         }
         C::TextBlock label;
@@ -846,7 +907,7 @@ class SoundPage {
         label.TextWrapping(X::TextWrapping::NoWrap);
         label.VerticalAlignment(X::VerticalAlignment::Center);
         label.FontSize(14);
-        TextLine(label, 19);
+        PickerRowText(label);
         label.Margin({8, 0, 0, 0});
         C::Grid::SetColumn(label, 1);
         grid.Children().Append(label);
@@ -1158,6 +1219,30 @@ class SoundPage {
       ResizeNative();
     };
   }
+  void FitMixerSystemGlyphs(P::ToggleButton const &toggle) {
+    double size = FittedGlyphSize(page_);
+    // Preserve native glyph bindings and application images. Only font glyphs
+    // (System Sounds and the native application fallback) use our symbol size.
+    Find(toggle, [&](auto const &element) {
+      if (auto glyph = element.template try_as<C::FontIcon>()) {
+        if (glyph.FontSize() != size)
+          Set(glyph, C::FontIcon::FontSizeProperty(), winrt::box_value(size));
+        if (glyph.Width() != size)
+          Set(glyph, X::FrameworkElement::WidthProperty(), winrt::box_value(size));
+        if (glyph.Height() != size)
+          Set(glyph, X::FrameworkElement::HeightProperty(), winrt::box_value(size));
+        if (glyph.Margin() != X::Thickness{})
+          Set(glyph, X::FrameworkElement::MarginProperty(), winrt::box_value(X::Thickness{}));
+        if (glyph.HorizontalAlignment() != X::HorizontalAlignment::Center)
+          Set(glyph, X::FrameworkElement::HorizontalAlignmentProperty(),
+              winrt::box_value(X::HorizontalAlignment::Center));
+        if (glyph.VerticalAlignment() != X::VerticalAlignment::Center)
+          Set(glyph, X::FrameworkElement::VerticalAlignmentProperty(),
+              winrt::box_value(X::VerticalAlignment::Center));
+      }
+      return false;
+    });
+  }
   void PrepareMixerRows() {
     SliderGeometry(master_);
     SliderGeometry(microphone_);
@@ -1173,6 +1258,8 @@ class SoundPage {
     bool pending = false;
     for (auto const &row : rows_)
       if (auto root = row->root.get()) {
+        if (auto toggle = row->toggle.get())
+          FitMixerSystemGlyphs(toggle);
         auto slider = row->slider.get();
         if (slider && RowModel(slider) != row->model) {
           row->model = RowModel(slider);
@@ -1321,7 +1408,7 @@ class SoundPage {
     return button;
   }
   void WatchEndpointSlider(C::Slider const &slider, sound::WheelVolume &wheel) {
-    volumeTip_.Watch(page_, slider, journal_, revoke_);
+    revoke_.push_back([tip = UseNativeSliderToolTip(slider, journal_)] { tip->Stop(); });
     ListenVolumeWheel(
         slider, [this, slider, &wheel](auto &&, X::Input::PointerRoutedEventArgs const &args) {
           try {
@@ -1336,7 +1423,6 @@ class SoundPage {
               slider.Value(wheel.Next(slider.Value(), slider.Minimum(), slider.Maximum(),
                                       delta, settings_.volumeWheelStep));
             }
-            volumeTip_.Show(page_, slider, slider.Value());
           } catch (...) {
             Wh_Log(L"Endpoint volume wheel: %08X", winrt::to_hresult());
           }
@@ -1397,8 +1483,6 @@ class SoundPage {
     auto visibility = visible ? X::Visibility::Visible : X::Visibility::Collapsed;
     if (microphoneRow_.Visibility() != visibility) {
       microphoneRow_.Visibility(visibility);
-      if (!visible)
-        volumeTip_.Hide();
     }
     auto id = visible ? state.inputId : std::wstring{};
     if (id != microphoneId_) {
@@ -1419,7 +1503,7 @@ class SoundPage {
       microphoneMute_.IsEnabled(state.inputMuteAvailable);
     if (microphoneMuted_ != state.inputMuted) {
       microphoneMuted_ = state.inputMuted;
-      microphoneMute_.Content(SymbolGlyph(page_, state.inputMuted ? 0xec54 : 0xe720));
+      microphoneMute_.Content(MicrophoneGlyph(page_, state.inputMuted));
       auto name = state.inputMuted
           ? sound::Text(L"Unmute microphone", L"Включить звук микрофона", L"Activar el sonido del micrófono",
                         L"Mikrofonstummschaltung aufheben", L"Reativar o som do microfone", L"取消麦克风静音")
@@ -2445,7 +2529,7 @@ public:
       return;
     if (!row.levelIcon && row.levelMute)
       try {
-        row.levelIcon = std::make_shared<AnimatedVolume>();
+        row.levelIcon = std::make_shared<AnimatedVolume>(FittedGlyphSize(page_));
         row.levelIcon->Update(0, true);
         row.levelMute.Content(row.levelIcon->Isolated());
       } catch (...) {
@@ -2549,7 +2633,7 @@ public:
       row->levelMute.HorizontalAlignment(X::HorizontalAlignment::Right);
       row->levelMute.VerticalAlignment(X::VerticalAlignment::Center);
       row->levelMute.Margin({0, 0, -44, 0});
-      row->levelMute.Content(VolumeGlyph(page_, -1));
+      row->levelMute.Content(VolumeGlyph(page_, -1, FittedGlyphSize(page_)));
       auto weakToggle = winrt::make_weak(toggle);
       Keep(row->levelMute.Click(winrt::auto_revoke, [weakToggle](auto &&, auto &&) {
         try {
@@ -2569,7 +2653,8 @@ public:
     }
     SetAppMuteIcon(*row, slider);
     ShowLevel(*row, slider.Value());
-    // Application images and the native fallback FontIcon remain shell-owned.
+    // Application images remain shell-owned; native font glyphs keep their
+    // bindings and are fitted by PrepareMixerRows when templates are realized.
     // ButtonBase can mark routed input handled before instance subscribers run.
     // Capture the old value even for handled input, before the native Click.
     auto capture = [this, row] {
@@ -2620,7 +2705,7 @@ public:
     // Mouse wheel as on SV. Written to the session's model like mute/restore;
     // quick notches add up on the last requested value instead of a slider that
     // has not caught up yet.
-    volumeTip_.Watch(page_, slider, journal_, revoke_);
+    revoke_.push_back([tip = UseNativeSliderToolTip(slider, journal_)] { tip->Stop(); });
     ListenVolumeWheel(
         slider, [this, row](auto &&, X::Input::PointerRoutedEventArgs const &args) {
           try {
@@ -2634,7 +2719,6 @@ public:
             if (!delta)
               return;
             if (args.Handled()) {
-              volumeTip_.Show(page_, s, s.Value());
               return;
             }
             args.Handled(true);
@@ -2655,7 +2739,6 @@ public:
               if (!WriteVolume(s, row->model, next))
                 s.Value(next);
             }
-            volumeTip_.Show(page_, s, next);
           } catch (...) {
             Wh_Log(L"MixerWheelError %08X", winrt::to_hresult());
           }
@@ -2698,7 +2781,6 @@ public:
     if (restoring_)
       return;
     restoring_ = true;
-    volumeTip_.Hide();
     if (gate_) {
       gate_.Stop();
       gate_.Tick(gateTick_);
@@ -2756,7 +2838,6 @@ public:
     if (restoring_)
       return;
     restoring_ = true;
-    volumeTip_.Hide();
     if (gate_) {
       gate_.Stop();
       gate_.Tick(gateTick_);

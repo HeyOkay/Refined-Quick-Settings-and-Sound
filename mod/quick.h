@@ -94,6 +94,11 @@ class QuickPage {
   X::FrameworkElement view_{nullptr};
   Journal journal_;
   Journal tileShapeJournal_;
+  Journal batteryJournal_;
+  Journal footerVisibilityJournal_;
+  std::set<std::pair<void *, int>> batteryDone_;
+  winrt::weak_ref<X::FrameworkElement> movedBatteryFooter_;
+  bool changingBattery_ = false;
   bool shapingTiles_ = false;
   std::vector<std::function<void()>> revoke_;
   std::set<void *> thinSliders_;
@@ -101,6 +106,7 @@ class QuickPage {
   ULONGLONG lastEnsure_ = 0;
   bool dirty_ = true, restoring_ = false;
   int pagerTheme_ = -1;
+  double fittedGlyphSize_ = 0;
   X::Style normalPip_{nullptr}, selectedPip_{nullptr};
   winrt::weak_ref<X::FrameworkElement> tiledView_;
   C::Grid settingsRow_{nullptr};
@@ -120,9 +126,14 @@ class QuickPage {
   winrt::weak_ref<C::Panel> nativeBrightParent_;
   Journal nativeBrightnessJournal_;
   std::vector<std::function<void()>> nativeBrightnessRevoke_;
+  C::Slider watchedBrightnessTip_{nullptr};
+  std::shared_ptr<NativeSliderToolTip> brightnessTip_;
+  Journal brightnessTipJournal_;
   std::set<void *> nativeBrightnessSeen_;
   bool placingBrightness_ = false;
   int ddcBrightness_ = -1;
+  Ddc::Backend brightnessBackend_ = Ddc::Backend::None;
+  int brightnessError_ = 0;
   winrt::weak_ref<X::FrameworkElement> hiddenBrightnessRow_;
   winrt::weak_ref<X::FrameworkElement> missingBrightnessSlider_;
   ULONGLONG missingBrightnessSince_ = 0;
@@ -146,7 +157,11 @@ class QuickPage {
   unsigned seenRevision_ = 0;
   ULONGLONG lastRead_ = 0, lastUser_ = 0;
   bool sync_ = false, visible_ = false;
-  static inline std::map<HMONITOR, int> brightCache; // -1: no DDC/CI
+  struct CachedBrightness {
+    int value;
+    Ddc::Backend backend;
+  };
+  static inline std::map<HMONITOR, CachedBrightness> brightCache;
   template <class R> void Keep(R &&r) {
     auto revoker = std::make_shared<std::decay_t<R>>(std::forward<R>(r));
     revoke_.push_back([revoker] { revoker->revoke(); });
@@ -169,7 +184,6 @@ class QuickPage {
   IInspectable originalMixerIcon_{nullptr};
   std::shared_ptr<AnimatedVolume> quickIcon_;
   sound::WheelVolume volumeWheel_;
-  VolumeToolTip volumeTip_;
   int quickGlyph_ = -2;
   bool quickSync_ = false, quickAvailable_ = false;
   ULONGLONG quickUserAt_ = 0;
@@ -398,6 +412,23 @@ class QuickPage {
     icon.VerticalAlignment(X::VerticalAlignment::Center);
     return icon;
   }
+  void FitShortcutGlyphs() {
+    double size = FittedGlyphSize(view_);
+    if (fittedGlyphSize_ == size)
+      return;
+    fittedGlyphSize_ = size;
+    auto fit = [size](C::Button const &button) {
+      if (button)
+        if (auto icon = button.Content().try_as<C::FontIcon>()) {
+          icon.FontSize(size);
+          icon.Width(size);
+          icon.Height(size);
+        }
+    };
+    fit(display_);
+    for (auto const &[action, button] : shortcutButtons_)
+      fit(button);
+  }
   // Same 32 DIP hover plate as the mute and Sound buttons.
   C::Button IconButton(std::wstring const &name) {
     C::Button b;
@@ -414,7 +445,7 @@ class QuickPage {
     C::ToolTipService::SetToolTip(b, winrt::box_value(name));
     return b;
   }
-  C::Button ShortcutButton(sound::QuickShortcut action, double iconSize = 13.6) {
+  C::Button ShortcutButton(sound::QuickShortcut action, double iconSize = 0) {
     using S = sound::QuickShortcut;
     PCWSTR name = nullptr, uri = nullptr;
     wchar_t glyph = 0;
@@ -479,7 +510,7 @@ class QuickPage {
     }
     auto button = IconButton(name);
     button.Margin({4, 0, 4, 0});
-    button.Content(SymbolGlyph(view_, glyph, iconSize));
+    button.Content(SymbolGlyph(view_, glyph, iconSize > 0 ? iconSize : FittedGlyphSize(view_)));
     Keep(button.Click(winrt::auto_revoke, [uri](auto &&, auto &&) {
       ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
     }));
@@ -562,17 +593,18 @@ class QuickPage {
     bright_.StepFrequency(1);
     bright_.SmallChange(2);
     bright_.LargeChange(10);
-    bright_.IsThumbToolTipEnabled(true);
+    // Use the system thumb tooltip, as on native Windows sliders.
     X::Automation::AutomationProperties::SetName(bright_, sound::Text(L"Brightness", L"Яркость", L"Brillo", L"Helligkeit", L"Brilho", L"亮度"));
     C::Grid::SetColumn(bright_, 1);
     row.Children().Append(bright_);
+    revoke_.push_back([tip = UseNativeSliderToolTip(bright_, journal_)] { tip->Stop(); });
     Keep(bright_.ValueChanged(winrt::auto_revoke, [this](auto &&, auto const &args) {
       if (sync_ || !ddc_)
         return;
       int value = int(std::lround(args.NewValue()));
       lastUser_ = GetTickCount64();
-      brightCache[monitor_] = value;
-      ddc_->Write(monitor_, value);
+      brightCache[monitor_] = {value, brightnessBackend_};
+      ddc_->Write(monitor_, value, brightnessBackend_);
       ShowBrightness(value);
     }));
     Keep(bright_.PointerWheelChanged(
@@ -710,9 +742,16 @@ class QuickPage {
     walk(view_);
     if (!found)
       return nullptr;
-    for (auto p = Parent(found); p && p != view_; p = Parent(p))
+    for (auto p = Parent(found); p && p != view_; p = Parent(p)) {
+      // PaginatedToggleButton is a shell Control, not necessarily a XAML
+      // ToggleButton. Its own automation peer implements Toggle/Invoke.
+      if (Class(p) == L"ControlCenter.PaginatedToggleButton") {
+        auto control = p.try_as<C::Control>();
+        return control && control.IsEnabled() ? p : nullptr;
+      }
       if (auto toggle = p.try_as<P::ToggleButton>())
         return toggle.IsEnabled() ? p : nullptr;
+    }
     return nullptr;
   }
   bool ToggleNightTile() {
@@ -822,6 +861,15 @@ class QuickPage {
         return true;
     }
     return false;
+  }
+  void WatchNativeBrightnessTip(C::Slider const &slider) {
+    if (watchedBrightnessTip_ == slider)
+      return;
+    brightnessTip_.reset();
+    brightnessTipJournal_.Restore();
+    watchedBrightnessTip_ = slider;
+    if (slider)
+      brightnessTip_ = UseNativeSliderToolTip(slider, brightnessTipJournal_);
   }
   void RestoreNativeBrightness() {
     for (auto &revoke : nativeBrightnessRevoke_)
@@ -960,6 +1008,7 @@ class QuickPage {
     if (!settings_.brightnessEnabled && nativeRow && First(nativeRow, 76))
       Set(nativeRow, X::UIElement::VisibilityProperty(), winrt::box_value(X::Visibility::Collapsed));
     auto nativeSlider = NativeBrightnessSlider(nativeRow);
+    WatchNativeBrightnessTip(nativeSlider);
     bool nativeVisible = settings_.brightnessEnabled && NativeBrightnessUsable(nativeRow, nativeSlider);
     if (nativeBright_ && (!nativeVisible || nativeBright_ != nativeSlider ||
                          nativeBrightRow_.get() != nativeRow))
@@ -1021,6 +1070,17 @@ class QuickPage {
     if (brightnessGlyph_)
       brightnessGlyph_.Visibility(show ? X::Visibility::Collapsed : X::Visibility::Visible);
   }
+  void BrightnessName() {
+    if (!bright_)
+      return;
+    auto name = brightnessBackend_ == Ddc::Backend::HdrSdrWhiteLevel
+                    ? sound::Text(L"SDR content brightness (HDR)", L"Яркость SDR-содержимого (HDR)",
+                                  L"Brillo del contenido SDR (HDR)", L"SDR-Inhaltshelligkeit (HDR)",
+                                  L"Brilho do conteúdo SDR (HDR)", L"SDR 内容亮度（HDR）")
+                    : sound::Text(L"Brightness", L"Яркость", L"Brillo", L"Helligkeit", L"Brilho", L"亮度");
+    if (X::Automation::AutomationProperties::GetName(bright_) != name)
+      X::Automation::AutomationProperties::SetName(bright_, name);
+  }
   bool PanelVisible() { return WindowShown(host_); }
   void ApplyBright(int value, bool nativeAvailable) {
     ddcBrightness_ = value;
@@ -1050,7 +1110,9 @@ class QuickPage {
       monitor_ = monitor;
       lastRead_ = 0;
       auto cached = brightCache.find(monitor);
-      ApplyBright(cached != brightCache.end() ? cached->second : -1, nativeAvailable);
+      brightnessBackend_ = cached != brightCache.end() ? cached->second.backend : Ddc::Backend::None;
+      BrightnessName();
+      ApplyBright(cached != brightCache.end() ? cached->second.value : -1, nativeAvailable);
     }
     if (!ddc_)
       return;
@@ -1063,9 +1125,15 @@ class QuickPage {
     if (r.revision != seenRevision_) {
       seenRevision_ = r.revision;
       if (r.monitor == monitor_) {
+        bool modeChanged = brightnessBackend_ != r.backend;
+        brightnessBackend_ = r.backend;
+        BrightnessName();
         int value = r.supported ? r.value : -1;
-        brightCache[monitor_] = value;
-        if (now - lastUser_ > 1500 || !r.supported)
+        brightCache[monitor_] = {value, r.backend};
+        if (r.error && r.error != brightnessError_)
+          Wh_Log(L"Monitor brightness backend %d: error %d", int(r.backend), r.error);
+        brightnessError_ = r.error;
+        if (now - lastUser_ > 1500 || !r.supported || r.error || modeChanged)
           ApplyBright(value, nativeAvailable);
       }
     }
@@ -1076,10 +1144,70 @@ class QuickPage {
     // gives a 7.2-DIP gap: 9 physical pixels at 125%.
     return visibleShortcuts_.empty() ? 6. : 1.2;
   }
+  bool BatteryFirst(IInspectable const &object, int tag) {
+    return batteryDone_.insert({winrt::get_abi(object), tag}).second;
+  }
+  void BatterySet(X::DependencyObject const &object, X::DependencyProperty const &property,
+                  IInspectable const &value) {
+    batteryJournal_.Save(object, property);
+    object.SetValue(property, value);
+  }
+  bool BatteryFooterOnly(X::FrameworkElement const &left) {
+    bool battery = false, foreign = false;
+    Find(left, [&](auto const &element) {
+      auto button = element.template try_as<P::ButtonBase>();
+      if (!button || element.Visibility() == X::Visibility::Collapsed)
+        return false;
+      auto id = String(ModelValue(button.DataContext(), L"Id"));
+      auto command = String(button.CommandParameter());
+      bool batteryIcon = bool(Find(button, [](auto const &part) {
+        auto icon = part.template try_as<U::AnimatedIcon>();
+        return icon && Class(icon.Source()) == L"ControlCenter.QA_PowerBattery";
+      }));
+      if (sound::BatteryFooterAction(id, command, batteryIcon))
+        battery = true;
+      else
+        foreign = true;
+      return false;
+    });
+    return battery && !foreign;
+  }
+  void RestoreBatteryFooter() {
+    if (changingBattery_)
+      return;
+    changingBattery_ = true;
+    movedBatteryFooter_ = {};
+    batteryJournal_.Restore();
+    batteryDone_.clear();
+    changingBattery_ = false;
+  }
+  void WatchBatteryFooter(X::FrameworkElement const &left) {
+    auto validate = [this] {
+      if (restoring_ || changingBattery_)
+        return;
+      if (auto moved = movedBatteryFooter_.get(); moved && !BatteryFooterOnly(moved)) {
+        RestoreBatteryFooter();
+        dirty_ = true;
+      }
+    };
+    Find(left, [&](auto const &element) {
+      auto token = element.RegisterPropertyChangedCallback(
+          X::FrameworkElement::DataContextProperty(), [validate](auto &&, auto &&) { validate(); });
+      batteryJournal_.undo.push_back([element, token] {
+        element.UnregisterPropertyChangedCallback(X::FrameworkElement::DataContextProperty(), token);
+      });
+      if (auto items = element.template try_as<C::ItemsControl>()) {
+        auto collection = items.Items();
+        auto changed = collection.VectorChanged([validate](auto &&, auto &&) { validate(); });
+        batteryJournal_.undo.push_back([collection, changed] { collection.VectorChanged(changed); });
+      }
+      return false;
+    });
+  }
   // Move the shell's actual footer ItemsControl, not a copy of its battery icon.
   // Keep its item templates, commands, bindings and future collection changes.
   bool MoveBatteryFooter(X::FrameworkElement const &left, X::FrameworkElement const &footer) {
-    if (!left || !settingsRow_) {
+    if (!left || !settingsRow_ || !BatteryFooterOnly(left)) {
       if (settingsRow_ && First(view_, 72))
         Wh_Log(L"Quick battery: LeftFooter was not found");
       return false;
@@ -1112,30 +1240,30 @@ class QuickPage {
     // replacements. Never overwrite an explicit native DataContext/binding.
     if (element.ReadLocalValue(X::FrameworkElement::DataContextProperty()) ==
         X::DependencyProperty::UnsetValue()) {
-      journal_.Save(element, X::FrameworkElement::DataContextProperty());
+      batteryJournal_.Save(element, X::FrameworkElement::DataContextProperty());
       D::Binding binding;
       binding.Source(parent);
       binding.Path(X::PropertyPath(L"DataContext"));
       binding.Mode(D::BindingMode::OneWay);
       element.SetBinding(X::FrameworkElement::DataContextProperty(), binding);
     }
-    Set(element, C::Grid::ColumnProperty(), winrt::box_value(1));
-    Set(element, C::Grid::RowProperty(), winrt::box_value(0));
-    Set(element, C::Grid::ColumnSpanProperty(), winrt::box_value(1));
-    Set(element, C::Grid::RowSpanProperty(), winrt::box_value(1));
-    Set(element, X::FrameworkElement::WidthProperty(), winrt::box_value(static_cast<double>(NAN)));
-    Set(element, X::FrameworkElement::MinWidthProperty(), winrt::box_value(0.));
-    Set(element, X::FrameworkElement::MinHeightProperty(), winrt::box_value(0.));
-    Set(element, X::FrameworkElement::MarginProperty(),
+    BatterySet(element, C::Grid::ColumnProperty(), winrt::box_value(1));
+    BatterySet(element, C::Grid::RowProperty(), winrt::box_value(0));
+    BatterySet(element, C::Grid::ColumnSpanProperty(), winrt::box_value(1));
+    BatterySet(element, C::Grid::RowSpanProperty(), winrt::box_value(1));
+    BatterySet(element, X::FrameworkElement::WidthProperty(), winrt::box_value(static_cast<double>(NAN)));
+    BatterySet(element, X::FrameworkElement::MinWidthProperty(), winrt::box_value(0.));
+    BatterySet(element, X::FrameworkElement::MinHeightProperty(), winrt::box_value(0.));
+    BatterySet(element, X::FrameworkElement::MarginProperty(),
         winrt::box_value(X::Thickness{0, 0, BatteryTrailingMargin(), 0}));
-    Set(element, X::FrameworkElement::HorizontalAlignmentProperty(),
+    BatterySet(element, X::FrameworkElement::HorizontalAlignmentProperty(),
         winrt::box_value(X::HorizontalAlignment::Right));
-    Set(element, X::FrameworkElement::VerticalAlignmentProperty(),
+    BatterySet(element, X::FrameworkElement::VerticalAlignmentProperty(),
         winrt::box_value(X::VerticalAlignment::Center));
     auto oldParent = winrt::make_weak(parent);
     auto newParent = winrt::make_weak(settingsRow_);
     // Registered before the mutation, so a failed Append is reversible as well.
-    journal_.undo.push_back([oldParent, newParent, element, index] {
+    batteryJournal_.undo.push_back([oldParent, newParent, element, index] {
       if (auto dest = newParent.get()) {
         uint32_t current = 0;
         if (dest.Children().IndexOf(element, current))
@@ -1149,6 +1277,8 @@ class QuickPage {
     });
     parent.Children().RemoveAt(index);
     settingsRow_.Children().Append(element);
+    movedBatteryFooter_ = winrt::make_weak(left);
+    WatchBatteryFooter(left);
     Wh_Log(L"Quick battery: moved %s from %s into All settings",
            Class(element).c_str(), Class(parent).c_str());
     return true;
@@ -1179,60 +1309,60 @@ class QuickPage {
     double shift = std::max(0., std::ceil(wanted * scale - 1e-6) - available) / scale;
     X::Thickness margin{-shift, 0, BatteryTrailingMargin(), 0};
     if (slot.Margin() != margin)
-      Set(slot, X::FrameworkElement::MarginProperty(), winrt::box_value(margin));
+      BatterySet(slot, X::FrameworkElement::MarginProperty(), winrt::box_value(margin));
   }
   void CompactBattery(X::FrameworkElement const &left) {
     // Match the gear: 36-DIP button, with a 2-DIP template inset on every
     // side, giving both native hover plates the same 32-DIP height.
     Find(left, [&](auto const &element) {
       if (auto button = element.template try_as<C::Button>()) {
-        if (First(button, 70)) {
-          Set(button, X::FrameworkElement::HeightProperty(), winrt::box_value(36.));
-          Set(button, X::FrameworkElement::MinHeightProperty(), winrt::box_value(0.));
-          Set(button, X::FrameworkElement::MinWidthProperty(), winrt::box_value(0.));
-          Set(button, X::FrameworkElement::WidthProperty(), winrt::box_value(static_cast<double>(NAN)));
-          Set(button, X::FrameworkElement::MaxWidthProperty(), winrt::box_value(static_cast<double>(INFINITY)));
-          Set(button, X::FrameworkElement::MarginProperty(), winrt::box_value(X::Thickness{}));
-          Set(button, C::Control::PaddingProperty(), winrt::box_value(X::Thickness{8, 0, 8, 0}));
-          Set(button, C::Control::HorizontalContentAlignmentProperty(),
+        if (BatteryFirst(button, 70)) {
+          BatterySet(button, X::FrameworkElement::HeightProperty(), winrt::box_value(36.));
+          BatterySet(button, X::FrameworkElement::MinHeightProperty(), winrt::box_value(0.));
+          BatterySet(button, X::FrameworkElement::MinWidthProperty(), winrt::box_value(0.));
+          BatterySet(button, X::FrameworkElement::WidthProperty(), winrt::box_value(static_cast<double>(NAN)));
+          BatterySet(button, X::FrameworkElement::MaxWidthProperty(), winrt::box_value(static_cast<double>(INFINITY)));
+          BatterySet(button, X::FrameworkElement::MarginProperty(), winrt::box_value(X::Thickness{}));
+          BatterySet(button, C::Control::PaddingProperty(), winrt::box_value(X::Thickness{8, 0, 8, 0}));
+          BatterySet(button, C::Control::HorizontalContentAlignmentProperty(),
               winrt::box_value(X::HorizontalAlignment::Center));
-          Set(button, C::Control::VerticalContentAlignmentProperty(),
+          BatterySet(button, C::Control::VerticalContentAlignmentProperty(),
               winrt::box_value(X::VerticalAlignment::Center));
-          Set(button, X::FrameworkElement::VerticalAlignmentProperty(),
+          BatterySet(button, X::FrameworkElement::VerticalAlignmentProperty(),
               winrt::box_value(X::VerticalAlignment::Center));
         }
         // Normalize native footer slots; measure the gap from the hover
         // plate, including its 2-DIP inset, to the next button plate.
         for (auto slot = Parent(button); slot && slot != settingsRow_; slot = Parent(slot)) {
           bool outer = Parent(slot) == settingsRow_;
-          if (First(slot, 75)) {
-            Set(slot, X::FrameworkElement::MarginProperty(),
+          if (BatteryFirst(slot, 75)) {
+            BatterySet(slot, X::FrameworkElement::MarginProperty(),
                 winrt::box_value(X::Thickness{0, 0, outer ? BatteryTrailingMargin() : 0., 0}));
-            Set(slot, X::FrameworkElement::MinHeightProperty(), winrt::box_value(0.));
-            Set(slot, X::FrameworkElement::WidthProperty(), winrt::box_value(static_cast<double>(NAN)));
-            Set(slot, X::FrameworkElement::MinWidthProperty(), winrt::box_value(0.));
-            Set(slot, X::FrameworkElement::MaxWidthProperty(), winrt::box_value(static_cast<double>(INFINITY)));
-            Set(slot, X::FrameworkElement::VerticalAlignmentProperty(),
+            BatterySet(slot, X::FrameworkElement::MinHeightProperty(), winrt::box_value(0.));
+            BatterySet(slot, X::FrameworkElement::WidthProperty(), winrt::box_value(static_cast<double>(NAN)));
+            BatterySet(slot, X::FrameworkElement::MinWidthProperty(), winrt::box_value(0.));
+            BatterySet(slot, X::FrameworkElement::MaxWidthProperty(), winrt::box_value(static_cast<double>(INFINITY)));
+            BatterySet(slot, X::FrameworkElement::VerticalAlignmentProperty(),
                 winrt::box_value(X::VerticalAlignment::Center));
           }
           if (outer && std::abs(slot.Margin().Right - BatteryTrailingMargin()) > .001)
-            Set(slot, X::FrameworkElement::MarginProperty(),
+            BatterySet(slot, X::FrameworkElement::MarginProperty(),
                 winrt::box_value(X::Thickness{0, 0, BatteryTrailingMargin(), 0}));
         }
-        if (auto presenter = Named(button, L"ContentPresenter"); presenter && First(presenter, 71))
-          Set(presenter, X::FrameworkElement::MarginProperty(), winrt::box_value(X::Thickness{2, 2, 2, 2}));
+        if (auto presenter = Named(button, L"ContentPresenter"); presenter && BatteryFirst(presenter, 71))
+          BatterySet(presenter, X::FrameworkElement::MarginProperty(), winrt::box_value(X::Thickness{2, 2, 2, 2}));
         // Keep the native icon/font/bindings, but centre both icon branches and
         // the percentage on the gear axis (the new percentage has a -1 top inset).
         if (auto content = button.Content().template try_as<X::FrameworkElement>()) {
-          if (First(content, 76))
-            Set(content, X::FrameworkElement::VerticalAlignmentProperty(),
+          if (BatteryFirst(content, 76))
+            BatterySet(content, X::FrameworkElement::VerticalAlignmentProperty(),
                 winrt::box_value(X::VerticalAlignment::Center));
           Find(content, [&](auto const &part) {
-            if (part.template try_as<C::TextBlock>() && First(part, 77)) {
+            if (part.template try_as<C::TextBlock>() && BatteryFirst(part, 77)) {
               auto margin = part.Margin();
               margin.Top = margin.Bottom = 0;
-              Set(part, X::FrameworkElement::MarginProperty(), winrt::box_value(margin));
-              Set(part, X::FrameworkElement::VerticalAlignmentProperty(),
+              BatterySet(part, X::FrameworkElement::MarginProperty(), winrt::box_value(margin));
+              BatterySet(part, X::FrameworkElement::VerticalAlignmentProperty(),
                   winrt::box_value(X::VerticalAlignment::Center));
             }
             return false;
@@ -1244,7 +1374,35 @@ class QuickPage {
     PositionBattery(left);
   }
   void Footer() {
-    auto footer = Named(view_, L"FooterGrid");
+    auto l1 = Named(view_, L"L1Grid");
+    if (!l1)
+      return;
+    if (l1.Visibility() != X::Visibility::Visible) {
+      auto frame = Named(view_, L"L2Frame").try_as<C::ContentControl>();
+      auto page = frame ? frame.Content().try_as<X::FrameworkElement>() : nullptr;
+      // Sound owns its own footer. Restoring the shared QS footer underneath
+      // it adds 48 DIP to the first QS return measurement, then removes them
+      // on the next layout. Keep the compact layout during Sound/transitions.
+      // Named parts can be virtualized, so also consult the page's namescope.
+      if (!page || !page.IsLoaded() || page.FindName(L"OutputGroupTitle") ||
+          Named(page, L"OutputGroupTitle"))
+        return;
+      // Other native L2 pages (for example Wi-Fi) still use their footer actions.
+      RestoreBatteryFooter();
+      footerVisibilityJournal_.Restore();
+      return;
+    }
+    // FooterGrid can be a sibling of L1Grid, rather than its descendant.
+    // Exclude L2 owners explicitly instead of assuming the parent hierarchy.
+    auto footer = Find(view_, [this](auto const &element) {
+      if (element.Name() != L"FooterGrid")
+        return false;
+      for (auto owner = Parent(element); owner && owner != view_; owner = Parent(owner))
+        if (owner.Name() == L"L2Frame" ||
+            Class(owner).find(L"ControlCenter.FullScreenPage") != std::wstring::npos)
+          return false;
+      return true;
+    });
     if (!footer) {
       if (First(view_, 74)) Wh_Log(L"Quick battery: FooterGrid was not found");
       return;
@@ -1261,22 +1419,32 @@ class QuickPage {
             break;
           }
     }
-    // Search the view: after migration LeftFooter lives in our header.
-    auto left = Named(view_, L"LeftFooter");
+    auto left = movedBatteryFooter_.get();
+    if (left && !BatteryFooterOnly(left)) {
+      RestoreBatteryFooter();
+      left = nullptr;
+    }
+    if (!left)
+      left = Named(footer, L"LeftFooter");
     bool moved = MoveBatteryFooter(left, footer);
     if (moved)
       CompactBattery(left);
-    bool used = left && ((left.try_as<C::ItemsControl>() &&
-                         left.as<C::ItemsControl>().Items().Size() > 0) || Find(left, [&](auto const &e) {
-                  return e != left && e.template try_as<C::ItemsControl>() &&
-                         e.Visibility() == X::Visibility::Visible;
-                }));
-    // Preserve the native fallback if an unfamiliar parent prevents migration,
-    // or if no working replacement for the native Settings button was found.
-    auto want = (!moved && used) || !nativeSettings_.get()
-                    ? X::Visibility::Visible : X::Visibility::Collapsed;
-    if (footer.Visibility() != want)
-      Set(footer, X::UIElement::VisibilityProperty(), winrt::box_value(want));
+    // A group ItemsControl can contain another empty ItemsControl. Its item
+    // count is not evidence of a visible action, and used to leave a spare
+    // gear/footer on battery-less desktops after the stricter battery filter.
+    if (left && !left.IsLoaded())
+      return;
+    bool used = left && Find(left, [](auto const &element) {
+      return element.template try_as<P::ButtonBase>() &&
+             element.Visibility() == X::Visibility::Visible;
+    });
+    // Our Settings title has a working URI fallback even if the native gear
+    // template is unfamiliar. Only actual, unmoved left-side actions need space.
+    auto want = !moved && used ? X::Visibility::Visible : X::Visibility::Collapsed;
+    if (footer.Visibility() != want) {
+      footerVisibilityJournal_.Save(footer, X::UIElement::VisibilityProperty());
+      footer.Visibility(want);
+    }
   }
   // The light Border spans the tiles and the sliders rows: end it above the sliders.
   void DarkBlock(C::Grid const &l1) {
@@ -1567,7 +1735,7 @@ class QuickPage {
                              }
                              QuickGlyph(value, value <= 0);
                            }));
-    volumeTip_.Watch(view_, mine, journal_, revoke_);
+    revoke_.push_back([tip = UseNativeSliderToolTip(mine, journal_)] { tip->Stop(); });
     ListenVolumeWheel(
         mine, [this](auto &&, X::Input::PointerRoutedEventArgs const &args) {
           try {
@@ -1581,13 +1749,11 @@ class QuickPage {
             if (!delta)
               return;
             if (args.Handled()) {
-              volumeTip_.Show(view_, s, s.Value());
               return;
             }
             args.Handled(true);
             s.Value(volumeWheel_.Next(s.Value(), s.Minimum(), s.Maximum(), delta,
                                       settings_.volumeWheelStep));
-            volumeTip_.Show(view_, s, s.Value());
           } catch (...) {
             Wh_Log(L"QuickVolumeWheelError %08X", winrt::to_hresult());
           }
@@ -1858,6 +2024,9 @@ class QuickPage {
                 auto g = weak.get();
                 if (!g || g.Visibility() != X::Visibility::Visible)
                   return;
+                // The native entrance animation measures immediately. Settle
+                // footer visibility before revealing QS, not on the 200-ms tick.
+                Footer();
                 RefreshVolume();
                 if (g.Opacity() == 0)
                   g.Opacity(1);
@@ -1887,6 +2056,7 @@ class QuickPage {
       Pager();
       Sliders(l1);
       PlaceDisplayActions();
+      FitShortcutGlyphs();
       Footer();
       FrameReveal();
       auto brightness = nativeBright_ ? nativeBright_ : bright_;
@@ -1920,7 +2090,8 @@ public:
     // New templates are not announced without tree reports: Ensure also runs
     // every 250 ms of layout activity (opening, paging, page changes).
     Keep(view_.LayoutUpdated(winrt::auto_revoke, [this](auto &&, auto &&) {
-      if (dirty_ || GetTickCount64() - lastEnsure_ > 250)
+      if (dirty_ || GetTickCount64() - lastEnsure_ > 250 ||
+          fittedGlyphSize_ != FittedGlyphSize(view_))
         Ensure();
       try {
         AlignSteps();
@@ -1986,7 +2157,6 @@ public:
     if (restoring_)
       return;
     restoring_ = true;
-    volumeTip_.Hide();
     try {
       FinishNightSearch();
     } catch (...) {
@@ -2006,7 +2176,10 @@ public:
       } catch (...) {
       }
     revoke_.clear();
+    WatchNativeBrightnessTip(nullptr);
     RestoreNativeBrightness();
+    RestoreBatteryFooter();
+    footerVisibilityJournal_.Restore();
     tileShapeJournal_.Restore();
     unavailableBrightness_.Restore();
     journal_.Restore();

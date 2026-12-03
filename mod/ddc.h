@@ -7,6 +7,7 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include "hdr.h"
 // Monitor brightness over DDC/CI (dxva2, loaded at run time) for displays
 // without a native brightness slider. All monitor I/O runs on one worker
 // thread: a DDC/CI request takes tens of milliseconds and must not block the
@@ -18,6 +19,18 @@ struct PhysicalMonitor {
   WCHAR description[128];
 };
 class Ddc {
+public:
+  enum class Backend { None, Ddc, HdrSdrWhiteLevel };
+  struct Result {
+    HMONITOR monitor = nullptr;
+    bool supported = false;
+    int value = -1;
+    unsigned revision = 0;
+    int error = 0;
+    Backend backend = Backend::None;
+  };
+
+private:
   using CountFn = BOOL(WINAPI *)(HMONITOR, DWORD *);
   using GetFn = BOOL(WINAPI *)(HMONITOR, DWORD, PhysicalMonitor *);
   using DestroyFn = BOOL(WINAPI *)(DWORD, PhysicalMonitor *);
@@ -57,33 +70,128 @@ class Ddc {
   std::thread worker_;
   bool stop_ = false;
   HMONITOR readMonitor_ = nullptr, writeMonitor_ = nullptr;
+  Backend writeBackend_ = Backend::Ddc;
   int want_ = -1;
   std::map<HMONITOR, Range> ranges_;
-  // Results for the UI thread.
-  HMONITOR resultMonitor_ = nullptr;
-  bool resultSupported_ = false;
-  int resultValue_ = -1;
-  unsigned revision_ = 0;
-  int lastError_ = 0;
-  template <class F> static bool Each(HMONITOR monitor, F &&f) {
+  Result result_;
+  template <class F> static bool Each(HMONITOR monitor, LONG &error, F &&f) {
     auto &api = Functions();
-    if (!api.ok || !monitor)
+    if (!api.ok || !monitor) {
+      error = ERROR_NOT_SUPPORTED;
       return false;
+    }
     DWORD n = 0;
-    if (!api.count(monitor, &n) || !n)
+    if (!api.count(monitor, &n)) {
+      error = LONG(GetLastError());
       return false;
+    }
+    if (!n) {
+      error = ERROR_NOT_SUPPORTED;
+      return false;
+    }
     std::vector<PhysicalMonitor> list(n);
-    if (!api.get(monitor, n, list.data()))
+    if (!api.get(monitor, n, list.data())) {
+      error = LONG(GetLastError());
       return false;
+    }
     bool any = false;
     for (auto &m : list)
       any |= f(m.handle);
+    // Preserve the I/O error before handle cleanup can overwrite LastError.
+    if (!any && !error)
+      error = ERROR_NOT_SUPPORTED;
     api.destroy(n, list.data());
     return any;
+  }
+  bool ReadDdc(HMONITOR monitor, Range &range, int &current, LONG &error) {
+    return Each(monitor, error, [&](HANDLE h) {
+      DWORD lo = 0, cur = 0, hi = 0;
+      if (!Functions().read(h, &lo, &cur, &hi)) {
+        error = LONG(GetLastError());
+        return false;
+      }
+      if (hi <= lo || cur < lo || cur > hi) {
+        error = ERROR_INVALID_DATA;
+        return false;
+      }
+      if (current < 0) {
+        range = {lo, hi, true};
+        current = int(std::lround((cur - lo) * 100. / (hi - lo)));
+      }
+      return true;
+    });
+  }
+  Result Current(HMONITOR monitor) {
+    Result result;
+    result.monitor = monitor;
+    auto state = hdr::Probe(monitor);
+    LONG error = ERROR_SUCCESS;
+    if (state.error && !state.enabled) {
+      // Unknown topology/color state is not evidence that HDR is off.
+      result.error = int(state.error);
+      ranges_.erase(monitor);
+      return result;
+    }
+    if (state.enabled) {
+      result.backend = Backend::HdrSdrWhiteLevel;
+      error = state.error;
+      if (!error)
+        error = hdr::Read(state.target, result.value);
+      result.supported = error == ERROR_SUCCESS;
+      // Discard hardware ranges on HDR transitions/hotplug.
+      ranges_.erase(monitor);
+    } else {
+      result.backend = Backend::Ddc;
+      Range range;
+      result.supported = ReadDdc(monitor, range, result.value, error);
+      if (result.supported) {
+        ranges_[monitor] = range;
+        error = ERROR_SUCCESS;
+      } else {
+        ranges_.erase(monitor);
+      }
+    }
+    result.error = int(error);
+    return result;
+  }
+  void Publish(Result result, LONG writeError = ERROR_SUCCESS) {
+    std::lock_guard guard(lock_);
+    result.revision = result_.revision + 1;
+    if (writeError)
+      result.error = int(writeError);
+    result_ = result;
+  }
+  LONG Apply(HMONITOR monitor, int value, Backend expected) {
+    auto state = hdr::Probe(monitor);
+    if (state.error)
+      return state.error;
+    Backend current = state.enabled ? Backend::HdrSdrWhiteLevel : Backend::Ddc;
+    // A queued SDR-white value must not become a backlight write (or vice
+    // versa) if HDR changes while the worker is servicing another request.
+    if (current != expected)
+      return ERROR_RETRY;
+    if (state.enabled)
+      return state.error ? state.error : hdr::Write(state.target, value);
+    LONG error = ERROR_SUCCESS;
+    Range range = ranges_[monitor];
+    if (!range.known) {
+      int ignored = -1;
+      if (!ReadDdc(monitor, range, ignored, error))
+        return error;
+    }
+    bool ok = Each(monitor, error, [&](HANDLE h) {
+      if (Functions().write(
+              h, range.low + DWORD(std::lround(value * (range.high - range.low) / 100.))))
+        return true;
+      error = LONG(GetLastError());
+      return false;
+    });
+    return ok ? ERROR_SUCCESS : error;
   }
   void Run() {
     for (;;) {
       HMONITOR read = nullptr, write = nullptr;
+      Backend backend = Backend::Ddc;
       int value = -1;
       {
         std::unique_lock guard(lock_);
@@ -93,60 +201,22 @@ class Ddc {
         read = readMonitor_;
         readMonitor_ = nullptr;
         write = writeMonitor_;
+        backend = writeBackend_;
         value = want_;
         want_ = -1;
       }
       if (write && value >= 0) {
-        Range range;
-        {
-          std::lock_guard guard(lock_);
-          range = ranges_[write];
-        }
-        if (!range.known)
-          Each(write, [&](HANDLE h) {
-            DWORD lo = 0, cur = 0, hi = 0;
-            if (!Functions().read(h, &lo, &cur, &hi) || hi <= lo)
-              return false;
-            range = {lo, hi, true};
-            return true;
-          });
-        bool ok =
-            range.known && Each(write, [&](HANDLE h) {
-              return bool(Functions().write(
-                  h, range.low + DWORD(std::lround(value * (range.high - range.low) / 100.))));
-            });
-        {
-          std::lock_guard guard(lock_);
-          if (range.known)
-            ranges_[write] = range;
-          if (!ok)
-            lastError_ = int(GetLastError());
-        }
+        LONG error = Apply(write, value, backend);
+        // Even a rejected write reports the real level. The UI can restore its
+        // optimistic thumb and log the returned error once rather than leaving
+        // a slider which moves without changing the display.
+        Publish(Current(write), error);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (read == write)
+          read = nullptr;
       }
-      if (read) {
-        Range range;
-        int current = -1;
-        bool ok = Each(read, [&](HANDLE h) {
-          DWORD lo = 0, cur = 0, hi = 0;
-          if (!Functions().read(h, &lo, &cur, &hi) || hi <= lo)
-            return false;
-          if (current < 0) {
-            range = {lo, hi, true};
-            current = int(std::lround((cur - lo) * 100. / (hi - lo)));
-          }
-          return true;
-        });
-        std::lock_guard guard(lock_);
-        if (ok)
-          ranges_[read] = range;
-        else
-          lastError_ = int(GetLastError());
-        resultMonitor_ = read;
-        resultSupported_ = ok;
-        resultValue_ = current;
-        revision_++;
-      }
+      if (read)
+        Publish(Current(read));
     }
   }
 
@@ -172,24 +242,18 @@ public:
     }
     wake_.notify_all();
   }
-  void Write(HMONITOR monitor, int value) {
+  void Write(HMONITOR monitor, int value, Backend expected = Backend::Ddc) {
     {
       std::lock_guard guard(lock_);
       writeMonitor_ = monitor;
+      writeBackend_ = expected;
       want_ = std::clamp(value, 0, 100);
     }
     wake_.notify_all();
   }
-  struct Result {
-    HMONITOR monitor;
-    bool supported;
-    int value;
-    unsigned revision;
-    int error;
-  };
   Result Latest() {
     std::lock_guard guard(lock_);
-    return {resultMonitor_, resultSupported_, resultValue_, revision_, lastError_};
+    return result_;
   }
 };
 } // namespace native

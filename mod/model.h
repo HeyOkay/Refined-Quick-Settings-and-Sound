@@ -83,6 +83,24 @@ inline bool Hidden(std::vector<std::wstring> const &patterns, std::wstring const
   return std::any_of(patterns.begin(), patterns.end(),
                      [&](auto const &p) { return text.find(p) != text.npos; });
 }
+// Only glyphs fitted by the mod use the compact size; native arrow and
+// animation sizes remain unchanged. Always derive from DPI, never prior size.
+inline double FittedGlyphSize(double scale) {
+  return std::isfinite(scale) && scale >= 1.25 ? 13.6 : 16.;
+}
+// A LeftFooter is shared by quick-action pages; only battery commands may
+// move into our header. Unknown and Wi-Fi commands retain their native owner.
+inline bool BatteryFooterAction(std::wstring_view id, std::wstring_view uri, bool batteryIcon) {
+  if (!id.empty())
+    return id == L"Microsoft.QuickAction.PowerBattery";
+  return uri == L"ms-settings:powersleep" || uri == L"ms-settings:batterysaver" ||
+         uri == L"ms-settings:batterysaver-settings" || batteryIcon;
+}
+// Snap the final baseline, not just its correction: centred line boxes can
+// start between physical pixels at fractional display scales.
+inline double BaselineCorrection(double top, double baseline, double target, double scale) {
+  return std::round((top + target) * scale) / scale - top - baseline;
+}
 inline float Clamp(float value) { return std::clamp(value, 0.f, 1.f); }
 inline double EndpointVolumePercent(float value, bool muted) {
   return muted ? 0 : std::round(Clamp(value) * 100);
