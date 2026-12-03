@@ -46,6 +46,9 @@ inline bool soundOpenedOnce = false;
 class SoundPage {
   X::FrameworkElement page_{nullptr}, frame_{nullptr};
   Journal journal_;
+  // Commands contain DLL-owned COM objects and must be restored even when
+  // retiring a page without restoring its native ListView/selection layout.
+  Journal commandJournal_;
   // L2Frame outlives the page (it hosts every Sound page): its changes are kept
   // apart so an abandoned page still gives the frame its native height back.
   Journal frameJournal_;
@@ -1700,7 +1703,9 @@ public:
   explicit SoundPage(X::FrameworkElement const &page, HWND host,
                      std::function<void()> volumeChanged)
       : page_(page), host_(host), settings_(SettingsSnapshot()),
-        volumeChanged_(std::move(volumeChanged)) {}
+        volumeChanged_(std::move(volumeChanged)) {
+    BeginExitWork(page_);
+  }
   void MasterGlyph(float value, bool muted) {
     if (masterAnimation_)
       try {
@@ -1862,12 +1867,12 @@ public:
       Set(back, X::FrameworkElement::MinHeightProperty(), winrt::box_value(0.));
       Set(back, X::FrameworkElement::MarginProperty(),
           winrt::box_value(X::Thickness{16, 0, 12, 0}));
-      // Hiding the page (ExitWithSnapshot): its command is wrapped; weak references only,
-      // an abandoned page keeps the wrapper.
+      // The separate journal removes our COM command on both Restore and
+      // Abandon without moving controls or reevaluating output selection.
       if (auto original = back.Command()) {
         auto weakPage = winrt::make_weak(page_);
-        Set(back, P::ButtonBase::CommandProperty(),
-            winrt::make<DelayedCommand>(original, [weakPage, original](IInspectable const &p) {
+        commandJournal_.Save(back, P::ButtonBase::CommandProperty());
+        back.Command(winrt::make<DelayedCommand>(original, [weakPage, original](IInspectable const &p) {
               auto page = weakPage.get();
               X::FrameworkElement frame{nullptr};
               if (page)
@@ -2254,9 +2259,8 @@ public:
       M::Imaging::RenderTargetBitmap bitmap;
       auto items = rowItems_;
       auto height = mixerList_.ActualHeight();
-      bitmap.RenderAsync(mixerList_)
-          .Completed([shared, bitmap, items,
-                      height](auto const &, winrt::Windows::Foundation::AsyncStatus status) {
+      AfterAsync(bitmap.RenderAsync(mixerList_),
+          [shared, bitmap, items, height](winrt::Windows::Foundation::AsyncStatus status) {
             std::lock_guard guard(shared->lock);
             shared->capturing = false;
             if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
@@ -2265,6 +2269,9 @@ public:
               shared->height = height;
               shared->at = GetTickCount64();
             }
+          }, page_, [shared] {
+            std::lock_guard guard(shared->lock);
+            shared->capturing = false;
           });
     } catch (...) {
       std::lock_guard guard(shared->lock);
@@ -2781,6 +2788,8 @@ public:
     if (restoring_)
       return;
     restoring_ = true;
+    commandJournal_.Restore();
+    CancelExitWork(page_);
     if (gate_) {
       gate_.Stop();
       gate_.Tick(gateTick_);
@@ -2838,6 +2847,8 @@ public:
     if (restoring_)
       return;
     restoring_ = true;
+    commandJournal_.Restore();
+    CancelExitWork(page_);
     if (gate_) {
       gate_.Stop();
       gate_.Tick(gateTick_);

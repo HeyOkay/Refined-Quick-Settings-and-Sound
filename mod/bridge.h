@@ -172,9 +172,12 @@ struct Runtime {
         try {
           if (self->busy)
             self->volumeDuringRefresh = true;
-          else
+          else {
+            for (auto const &quick : self->quickPages)
+              quick->ProcessVolumeNotifications();
             for (auto const &page : self->pages)
               page->RefreshMasterNow();
+          }
         } catch (...) {
           Wh_Log(L"MasterPulseError %08X", winrt::to_hresult());
         }
@@ -215,6 +218,8 @@ struct Runtime {
     }
     pulseWindow = next;
     volumePulse = std::move(fresh);
+    for (auto const &quick : quickPages)
+      quick->SetVolumePulse(volumePulse);
   }
   explicit Runtime(X::FrameworkElement const &anchor)
       : window(ThreadWindow(GetCurrentThreadId())), dispatcher(anchor.Dispatcher()) {
@@ -469,7 +474,7 @@ struct Runtime {
           break;
         }
       if (!known) {
-        quickPages.push_back(std::make_unique<QuickPage>(element, window));
+        quickPages.push_back(std::make_unique<QuickPage>(element, window, volumePulse));
         newestQuick = winrt::make_weak(element);
         Wh_Log(L"Control Center view discovered through symbols");
       }
@@ -611,13 +616,14 @@ struct Runtime {
       if (!quick->ApplySettings(next)) {
         auto view = quick->View();
         quick->Restore();
-        quick = std::make_unique<QuickPage>(view, window);
+        quick = std::make_unique<QuickPage>(view, window, volumePulse);
       }
     appliedSettings = std::move(next);
     Wh_Log(L"Applied settings to %zu Quick Settings views and %zu Sound pages",
            quickPages.size(), pages.size());
   }
   void Stop() {
+    StopExitWork();
     if (timer) {
       timer.Stop();
       timer.Tick(tick);
@@ -656,7 +662,7 @@ struct Runtime {
     for (auto &page : pages)
       page->Restore();
     pages.clear();
-    modelMembers.clear();
+    modelMembers.reset();
     timer = nullptr;
     discoveryTimer = nullptr;
     std::lock_guard lock(runtimesMutex);

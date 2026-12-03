@@ -84,7 +84,9 @@ The interface is available in English, Russian, Spanish, German, Brazilian Portu
 
 ## Platforms
 
-Requires Windows 11 24H2 or later (x64).
+Requires Windows 11 24H2 or later (x64 or ARM64). ARM64 has not been tested; **Rows of tiles** keeps Windows' native row count there.
+
+Instant slider-value tooltips require locally cached Windows symbols. If these are unavailable, Windows' normal hover delay is retained. This optional override does not download symbols or online cache files during initialization.
 
 ## Usage
 
@@ -949,19 +951,17 @@ void Wh_ModUninit() {
   } else
     native::StopHost();
 }
-BOOL Wh_ModSettingsChanged(BOOL *reload) {
+void Wh_ModSettingsChanged() {
   using namespace native;
-  *reload = FALSE;
   auto next = ReadSettings();
   {
     std::lock_guard lock(settingsMutex);
     if (next == modSettings)
-      return TRUE;
+      return;
     modSettings = std::move(next);
   }
   if (explorer)
     tray::RefreshSettings();
   else
     RefreshHostSettings();
-  return TRUE;
 }

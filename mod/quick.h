@@ -6,6 +6,7 @@
 #include "quick-volume.h"
 #include "ddc.h"
 #include "row-binding.h"
+#include "registry-watch.h"
 #include <psapi.h>
 #include <cstring>
 #include <winrt/Windows.UI.Text.h>
@@ -146,6 +147,11 @@ class QuickPage {
   bool reapplying_ = false;
   std::wstring nightState_, nightTip_;
   int nightRegistry_ = -1;
+  static constexpr auto nightRegistryPath =
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\DefaultAccount\\Current"
+      L"\\default$windows.data.bluelightreduction.bluelightreductionstate\\windows.data."
+      L"bluelightreduction.bluelightreductionstate";
+  RegistryChangeWatch nightRegistryWatch_{nightRegistryPath};
   U::PipsPager nightPager_{nullptr};
   int nightStartPage_ = 0;
   int nightSearchPage_ = 0;
@@ -177,6 +183,7 @@ class QuickPage {
   SliderLook Look() { return {journal_, revoke_, thinSliders_}; }
   // The volume row's own slider and mute button (QuickVolume).
   std::unique_ptr<QuickVolume> quickVolume_;
+  std::shared_ptr<VolumePulse> volumePulse_;
   ModSettings settings_;
   C::Slider quickSlider_{nullptr};
   P::ButtonBase quickMute_{nullptr};
@@ -231,14 +238,15 @@ class QuickPage {
   // the content, so anything above the new top edge is cut. The widget fades in
   // 90 ms while RootContent (media + ControlCenterRegion) keeps its height,
   // then the height is released. A longer fade would need the command to wait.
-  static void HoldMedia(X::FrameworkElement const &media, int ms) {
+  static void HoldMedia(X::FrameworkElement const &media, int ms,
+                        X::FrameworkElement const &owner) {
     auto content = Parent(media);
     if (!content || content.ActualHeight() < 1)
       return;
     auto local = content.ReadLocalValue(X::FrameworkElement::MinHeightProperty());
     content.MinHeight(content.ActualHeight());
     auto weakContent = winrt::make_weak(content);
-    AfterDelay(ms, [weakContent, local] {
+    auto restore = [weakContent, local] {
       if (auto c = weakContent.get())
         try {
           if (local == X::DependencyProperty::UnsetValue())
@@ -247,7 +255,8 @@ class QuickPage {
             c.SetValue(X::FrameworkElement::MinHeightProperty(), local);
         } catch (...) {
         }
-    });
+    };
+    AfterDelay(ms, restore, owner, restore);
   }
   static X::FrameworkElement FindMedia(X::FrameworkElement const &from) {
     if (!from)
@@ -677,14 +686,12 @@ class QuickPage {
   }
   // Night light status, read (never written) from the shell's CloudStore state
   // (byte 18: 0x15 on, 0x13 off).
-  static int RegistryNight() {
-    constexpr auto key =
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\DefaultAccount\\Current"
-        L"\\default$windows.data.bluelightreduction.bluelightreductionstate\\windows.data."
-        L"bluelightreduction.bluelightreductionstate";
+  int RegistryNight() {
+    if (!nightRegistryWatch_.Changed())
+      return nightRegistry_;
     BYTE data[256];
     DWORD size = sizeof(data);
-    if (RegGetValueW(HKEY_CURRENT_USER, key, L"Data", RRF_RT_REG_BINARY, nullptr, data, &size) !=
+    if (RegGetValueW(HKEY_CURRENT_USER, nightRegistryPath, L"Data", RRF_RT_REG_BINARY, nullptr, data, &size) !=
             ERROR_SUCCESS ||
         size < 19)
       return -1;
@@ -1717,7 +1724,8 @@ class QuickPage {
     // Core Audio.
     quickVolume_ = std::make_unique<QuickVolume>();
     try {
-      quickVolume_->Open([this](float value, bool muted) { ApplyVolume(value, muted, true); },
+      quickVolume_->Open(volumePulse_,
+                         [this](float value, bool muted) { ApplyVolume(value, muted, true); },
                          [this] { RefreshVolume(); });
     } catch (...) {
     }
@@ -1841,10 +1849,10 @@ class QuickPage {
                             winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
               if (fading) {
                 FadeOutNow(media, 90);
-                HoldMedia(media, 90);
+                HoldMedia(media, 90, view);
               }
               revealAt = GetTickCount64();
-              Leave(l1, l1, original, p);
+              Leave(l1, l1, original, p, view);
             }));
       }
     }
@@ -1873,6 +1881,7 @@ class QuickPage {
   // shrink back cannot be done this way: a clip cannot show more than the layout.
   static inline ULONGLONG revealAt = 0;
   winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry revealGeometry_{nullptr};
+  unsigned revealGeneration_ = 0;
   winrt::Windows::UI::Composition::CompositionRectangleGeometry edgeGeometry_{nullptr};
   winrt::weak_ref<X::FrameworkElement> edgeOwner_, revealRegion_;
   void FrameReveal() {
@@ -1956,7 +1965,6 @@ class QuickPage {
         }
         auto ease = c.CreateCubicBezierEasingFunction(float2{.1f, .9f}, float2{.2f, 1.f});
         auto duration = std::chrono::milliseconds(220);
-        auto batch = c.CreateScopedBatch(Comp::CompositionBatchTypes::Animation);
         auto offset = c.CreateVector2KeyFrameAnimation();
         offset.InsertKeyFrame(1, float2{0, 0}, ease);
         offset.Duration(duration);
@@ -1972,13 +1980,13 @@ class QuickPage {
             edge.Duration(duration);
             edgeGeometry_.StartAnimation(L"Offset", edge);
           }
-        batch.End();
         auto geometry = revealGeometry_;
-        batch.Completed([this, geometry, alive](auto &&, auto &&) {
-          if (!*alive || revealGeometry_ != geometry)
+        auto generation = ++revealGeneration_;
+        AfterDelay(int(duration.count()), [this, geometry, alive, generation] {
+          if (!*alive || revealGeometry_ != geometry || revealGeneration_ != generation)
             return;
           EndReveal();
-        });
+        }, view_);
       } catch (...) {
         Wh_Log(L"FrameRevealError %08X", winrt::to_hresult());
       }
@@ -1990,6 +1998,7 @@ class QuickPage {
     });
   }
   void EndReveal() {
+    ++revealGeneration_;
     revealGeometry_ = nullptr;
     edgeGeometry_ = nullptr;
     if (auto r = revealRegion_.get())
@@ -2074,8 +2083,9 @@ class QuickPage {
   }
 
 public:
-  QuickPage(X::FrameworkElement const &view, HWND host)
-      : view_(view), host_(host), settings_(SettingsSnapshot()) {
+  QuickPage(X::FrameworkElement const &view, HWND host, std::shared_ptr<VolumePulse> pulse)
+      : view_(view), host_(host), volumePulse_(std::move(pulse)), settings_(SettingsSnapshot()) {
+    BeginExitWork(view_);
     if (settings_.brightnessEnabled) {
       try {
         ddc_ = std::make_unique<Ddc>();
@@ -2110,6 +2120,15 @@ public:
     }));
   }
   X::FrameworkElement View() const { return view_; }
+  void SetVolumePulse(std::shared_ptr<VolumePulse> pulse) {
+    volumePulse_ = std::move(pulse);
+    if (quickVolume_)
+      quickVolume_->SetPulse(volumePulse_);
+  }
+  void ProcessVolumeNotifications() {
+    if (quickVolume_)
+      quickVolume_->ProcessPending();
+  }
   void Dirty() { dirty_ = true; }
   bool ApplySettings(ModSettings const &next) {
     if (settings_.brightnessEnabled != next.brightnessEnabled ||
@@ -2143,6 +2162,7 @@ public:
     return true;
   }
   void Refresh() {
+    ProcessVolumeNotifications();
     visible_ = PanelVisible();
     if (dirty_ || visible_)
       Ensure();
@@ -2157,6 +2177,7 @@ public:
     if (restoring_)
       return;
     restoring_ = true;
+    CancelExitWork(view_);
     try {
       FinishNightSearch();
     } catch (...) {

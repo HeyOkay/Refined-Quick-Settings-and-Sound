@@ -49,8 +49,9 @@ inline void HookDelay() {
       {{L"?GetInitialShowDelay@ToolTipService@DirectUI@@CAJW4AutomaticToolTipInputMode@2@EPEAUTimeSpan@Foundation@Windows@@@Z"},
        &originalDelay, InitialDelay, true},
   };
-  // This cosmetic override must never fetch symbols while the shell starts.
-  // Use decorated names and local symbols/cache; otherwise keep native timing.
+  // Keep this cosmetic override offline. Even the small online cache is loaded
+  // synchronously under an engine symbol-cache lock and can retry at startup.
+  // Decorated names still support cached offsets; otherwise keep native timing.
   constexpr WH_HOOK_SYMBOLS_OPTIONS options{
       .optionsSize = sizeof(WH_HOOK_SYMBOLS_OPTIONS),
       .symbolServer = L"",

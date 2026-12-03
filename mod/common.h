@@ -13,6 +13,9 @@
 #include <memory>
 #include <functional>
 #include <atomic>
+#include <optional>
+#include <string_view>
+#include <utility>
 #undef GetCurrentTime
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
@@ -39,11 +42,13 @@ namespace M = X::Media;
 namespace D = X::Data;
 using winrt::Windows::Foundation::IInspectable;
 // Windhawk skips its default online cache for local mods. Use the catalog
-// cache for this mod explicitly, with Windhawk still matching the DLL's PDB ID.
+// cache explicitly only in local builds. Published mods use Windhawk's default.
 inline constexpr WH_HOOK_SYMBOLS_OPTIONS shellSymbolOptions{
     .optionsSize = sizeof(WH_HOOK_SYMBOLS_OPTIONS),
-    .onlineCacheUrl = L"https://ramensoftware.github.io/windhawk-mod-symbol-cache/"
-                      L"refined-quick-settings-and-sound/",
+    .onlineCacheUrl = std::wstring_view(WH_MOD_ID).starts_with(L"local@")
+                          ? L"https://ramensoftware.github.io/windhawk-mod-symbol-cache/"
+                            L"refined-quick-settings-and-sound/"
+                          : nullptr,
 };
 inline std::atomic<bool> stopping = false;
 inline HMODULE module = nullptr;
@@ -382,19 +387,21 @@ struct Journal {
 };
 // Members are looked up once per (type, name): the shell's metadata provider was
 // asked for the type and member on every read, hundreds of times per opening.
-[[clang::no_destroy]] inline std::map<std::wstring, X::Markup::IXamlMember> modelMembers;
+[[clang::no_destroy]] inline thread_local
+    std::optional<std::map<std::wstring, X::Markup::IXamlMember>> modelMembers;
 inline X::Markup::IXamlMember ModelMember(IInspectable const &model, PCWSTR name) {
   try {
     if (!model)
       return nullptr;
     auto key = Class(model) + L"|" + name;
-    if (auto it = modelMembers.find(key); it != modelMembers.end())
+    auto &members = modelMembers ? *modelMembers : modelMembers.emplace();
+    if (auto it = members.find(key); it != members.end())
       return it->second;
     X::Markup::IXamlMember member{nullptr};
     if (auto provider = X::Application::Current().try_as<X::Markup::IXamlMetadataProvider>())
       if (auto type = provider.GetXamlType(winrt::hstring(Class(model))))
         member = type.GetMember(name);
-    modelMembers[key] = member;
+    members[key] = member;
     return member;
   } catch (...) {
   }

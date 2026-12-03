@@ -56,7 +56,9 @@ The interface is available in English, Russian, Spanish, German, Brazilian Portu
 
 ## Compatibility
 
-Requires Windows 11 24H2 or later (x64).
+Requires Windows 11 24H2 or later (x64 or ARM64). ARM64 has not been tested; **Rows of tiles** keeps Windows' native row count there.
+
+Instant slider-value tooltips require locally cached Windows symbols. If these are unavailable, Windows' normal hover delay is retained. This optional override does not download symbols or online cache files during initialization.
 
 Disable other mods or styling rules that modify the same Quick Settings, Sound or taskbar volume elements.
 
@@ -83,11 +85,13 @@ cd mod
 .\test-model.ps1
 .\test-brightness.ps1
 .\test-tooltips.ps1
+.\test-exit.ps1
+.\test-volume-notifications.ps1
 ```
 
 `build.ps1` first runs `package.py`, which assembles `mod/dist/refined-quick-settings-and-sound.wh.cpp`, a single file for the Windhawk editor. Edit the sources in `mod/`, not `dist`. `mod/test-model.ps1` checks the model logic and property interfaces. Panel opening timing: `tools/measure-panel-open.ps1`.
 
-`test-brightness.ps1` checks HDR conversion and backend selection without changing display settings. `test-tooltips.ps1` checks callback cleanup using real Windows sliders in an isolated process without opening a panel.
+`test-brightness.ps1` checks HDR conversion and backend selection without changing display settings. `test-tooltips.ps1` checks callback cleanup using real Windows sliders in an isolated process without opening a panel. `test-exit.ps1` checks command restoration and cancellation of navigation and snapshot work. `test-volume-notifications.ps1` checks queued audio messages and registry notifications without changing audio or display settings; it creates and removes a temporary HKCU test key.
 
 ## Licenses
 

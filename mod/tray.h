@@ -89,9 +89,9 @@ inline std::vector<HWND> Taskbars() {
       reinterpret_cast<LPARAM>(&result));
   return result;
 }
-inline void *siteVtable = nullptr;
+inline void *siteVtable = nullptr, *secondarySiteVtable = nullptr;
 using GetHost = void *(WINAPI *)(void *, void **);
-inline GetHost getHost = nullptr;
+inline GetHost getHost = nullptr, getSecondaryHost = nullptr;
 using Decref = void(WINAPI *)(void *);
 inline Decref decref = nullptr;
 inline void *frameHeight = nullptr;
@@ -105,17 +105,30 @@ inline bool Readable(void const *pointer, size_t bytes) {
   return bytes <= end - address;
 }
 inline X::XamlRoot Root(HWND taskbar) {
-  if (!getHost || !siteVtable || !decref || !frameHeight)
+  if (!decref || !frameHeight)
     return nullptr;
-  auto bandWindow = reinterpret_cast<HWND>(GetPropW(taskbar, L"TaskbandHWND"));
+  WCHAR name[64]{};
+  if (!GetClassNameW(taskbar, name, ARRAYSIZE(name)))
+    return nullptr;
+  bool secondary = !_wcsicmp(name, L"Shell_SecondaryTrayWnd");
+  auto hostGetter = secondary ? getSecondaryHost : getHost;
+  auto expectedSite = secondary ? secondarySiteVtable : siteVtable;
+  if (!hostGetter || !expectedSite)
+    return nullptr;
+  // Secondary taskbars use CSecondaryTaskBand in WorkerW, not the primary
+  // taskbar's TaskbandHWND/CTaskBand (taskbar-multirow root discovery).
+  auto bandWindow = secondary ? FindWindowExW(taskbar, nullptr, L"WorkerW", nullptr)
+                              : reinterpret_cast<HWND>(GetPropW(taskbar, L"TaskbandHWND"));
   if (!bandWindow)
     return nullptr;
   auto band = reinterpret_cast<void **>(GetWindowLongPtrW(bandWindow, 0));
+  if (!band)
+    return nullptr;
   void **site = nullptr;
   for (int i = 0; i < 20; i++) {
     if (!Readable(band + i, sizeof(void *)))
       break;
-    if (band[i] == siteVtable) {
+    if (band[i] == expectedSite) {
       site = band + i;
       break;
     }
@@ -144,7 +157,7 @@ inline X::XamlRoot Root(HWND taskbar) {
     return nullptr;
   }
   void *shared[2]{};
-  getHost(site, shared);
+  hostGetter(site, shared);
   X::XamlRoot root{nullptr};
   if (shared[0]) {
     auto address = reinterpret_cast<IUnknown **>(static_cast<BYTE *>(shared[0]) + offset);
@@ -182,6 +195,10 @@ inline void CancelSoundTap() {
   soundTap.reset();
 }
 struct Record {
+  struct LeafWatch {
+    winrt::weak_ref<X::FrameworkElement> node;
+    std::vector<std::function<void()>> revoke;
+  };
   DWORD thread = 0;
   HWND taskbar = nullptr;
   winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
@@ -189,7 +206,7 @@ struct Record {
   winrt::weak_ref<C::Panel> parent;
   X::FrameworkElement visual{nullptr};
   X::DispatcherTimer timer{nullptr};
-  winrt::event_token loaded{}, tick{};
+  winrt::event_token loaded{}, tick{}, layout{};
   IInspectable middleGesture{nullptr};
   bool suppressMiddleTap = false;
   ULONGLONG middleReleasedAt = 0;
@@ -199,11 +216,19 @@ struct Record {
   std::vector<std::function<void()>> glyphRevoke;
   int displayed = -1, hiddenCount = -1;
   unsigned attempts = 0;
-  bool attached = false;
+  bool attached = false, refreshing = false, glyphScanPending = true, leafWatchesFailed = false;
+  std::map<void *, LeafWatch> watchedLeaves;
   int kind = 0, netState = 0;
   bool networkSeen = false; // kind: 1 volume, 2 wired network
 };
-[[clang::no_destroy]] inline std::vector<std::shared_ptr<Record>> records;
+[[clang::no_destroy]] inline std::optional<std::vector<std::shared_ptr<Record>>> recordStorage;
+// Accessed under recordsMutex. Only live records survive shutdown when their
+// UI thread cannot be reached; empty containers release their buffers explicitly.
+inline auto &Records() {
+  if (!recordStorage)
+    recordStorage.emplace();
+  return *recordStorage;
+}
 struct MenuEntry {
   DWORD thread;
   winrt::Windows::UI::Core::CoreDispatcher dispatcher;
@@ -212,7 +237,12 @@ struct MenuEntry {
   winrt::weak_ref<C::MenuFlyoutSeparator> separator;
   winrt::event_token click;
 };
-[[clang::no_destroy]] inline std::vector<MenuEntry> menuEntries;
+[[clang::no_destroy]] inline std::optional<std::vector<MenuEntry>> menuStorage;
+inline auto &MenuEntries() {
+  if (!menuStorage)
+    menuStorage.emplace();
+  return *menuStorage;
+}
 inline bool VolumeLeaf(X::DependencyObject const &node) {
   winrt::hstring value;
   if (auto text = node.try_as<C::TextBlock>())
@@ -267,8 +297,10 @@ inline int NetworkLeaf(X::DependencyObject const &node) {
 // so the interface table is read only after a change, not on every tick.
 inline std::atomic<int> wiredCache{-1};
 inline HANDLE ipNotification = nullptr;
+inline void VolumeChanged();
 inline void CALLBACK IpInterfaceChanged(PVOID, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) {
   wiredCache = -1;
+  VolumeChanged(); // Marshal network/globe eligibility updates to each tray UI thread.
 }
 inline bool ReadWiredConnected() {
   PMIB_IF_TABLE2 table = nullptr;
@@ -352,6 +384,83 @@ inline X::FrameworkElement Find(X::DependencyObject const &node, F const &predic
       return match;
   return nullptr;
 }
+inline void Refresh(std::shared_ptr<Record> const &record);
+inline void WatchLeaves(std::shared_ptr<Record> const &record, X::FrameworkElement const &icon) {
+  std::weak_ptr<Record> weak = record;
+  std::set<void *> present;
+  // Weak leaves do not keep discarded native templates alive. Drop expired
+  // identities before discovery, so a recycled address can be watched afresh.
+  std::erase_if(record->watchedLeaves, [](auto const &entry) { return !entry.second.node.get(); });
+  Find(icon, [&](auto const &node) {
+    auto text = node.template try_as<C::TextBlock>();
+    auto font = node.template try_as<C::FontIcon>();
+    if (!text && !font)
+      return false;
+    auto identity = winrt::get_abi(node);
+    present.insert(identity);
+    auto weakNode = winrt::make_weak(node);
+    auto [entry, fresh] = record->watchedLeaves.try_emplace(identity, Record::LeafWatch{weakNode, {}});
+    if (!fresh)
+      return false;
+    auto &revokers = entry->second.revoke;
+    auto changed = [weak](auto &&, auto &&) {
+      if (auto r = weak.lock(); r && !stopping) {
+        try {
+          Refresh(r);
+        } catch (...) {
+          Wh_Log(L"Tray glyph update: %08X", winrt::to_hresult());
+        }
+        // A native glyph change can precede realization of transition branches.
+        r->glyphScanPending = true;
+      }
+    };
+    auto watch = [&](X::DependencyProperty const &property) {
+      auto token = node.RegisterPropertyChangedCallback(property, changed);
+      try {
+        revokers.push_back([weakNode, property, token] {
+          if (auto leaf = weakNode.get())
+            leaf.UnregisterPropertyChangedCallback(property, token);
+        });
+      } catch (...) {
+        node.UnregisterPropertyChangedCallback(property, token);
+        throw;
+      }
+    };
+    try {
+      watch(text ? C::TextBlock::TextProperty() : C::FontIcon::GlyphProperty());
+      watch(text ? C::TextBlock::ForegroundProperty() : C::IconElement::ForegroundProperty());
+      watch(text ? C::TextBlock::FontSizeProperty() : C::FontIcon::FontSizeProperty());
+      auto unloaded = node.Unloaded([weak](auto &&, auto &&) {
+        if (auto r = weak.lock())
+          r->glyphScanPending = true;
+      });
+      try {
+        revokers.push_back([weakNode, unloaded] {
+          if (auto leaf = weakNode.get())
+            leaf.Unloaded(unloaded);
+        });
+      } catch (...) {
+        node.Unloaded(unloaded);
+        throw;
+      }
+    } catch (...) {
+      record->leafWatchesFailed = true; // Keep discovery polling as a fallback.
+      Wh_Log(L"Tray glyph watch unavailable: %08X", winrt::to_hresult());
+    }
+    return false;
+  });
+  // An unloaded leaf can remain alive in Windows' template cache. Remove our
+  // delegates while it is still reachable, then forget its weak bookkeeping.
+  for (auto it = record->watchedLeaves.begin(); it != record->watchedLeaves.end();) {
+    if (present.contains(it->first)) {
+      ++it;
+      continue;
+    }
+    for (auto &revoke : it->second.revoke)
+      revoke();
+    it = record->watchedLeaves.erase(it);
+  }
+}
 inline bool InControlCenter(X::FrameworkElement element) {
   while (element) {
     if (element.Name() == L"ControlCenterButton")
@@ -400,7 +509,7 @@ inline void AttachMiddleMute(std::shared_ptr<Record> const &record, X::Framework
 }
 inline bool ConsumeMiddleTap(X::FrameworkElement const &icon) {
   std::lock_guard lock(recordsMutex);
-  for (auto const &record : records)
+  for (auto const &record : Records())
     if (record->thread == GetCurrentThreadId() && record->suppressMiddleTap &&
         record->icon.get() == icon) {
       record->suppressMiddleTap = false;
@@ -440,10 +549,10 @@ inline void AppendTrayMenuEntry(C::MenuFlyout const &menu, bool soundMenu) {
   });
   try {
     std::lock_guard lock(recordsMutex);
-    std::erase_if(menuEntries, [&](auto const &e) {
+    std::erase_if(MenuEntries(), [&](auto const &e) {
       return e.thread == entry.thread && !e.item.get() && !e.separator.get();
     });
-    menuEntries.push_back(entry);
+    MenuEntries().push_back(entry);
   } catch (...) {
     item.Click(entry.click);
     throw;
@@ -650,18 +759,36 @@ inline void RefreshNetwork(std::shared_ptr<Record> const &record, X::FrameworkEl
     RemoveVisual(record);
     record->visual = visual;
     record->netState = state;
-  } else
+  } else {
+    double size = LeafSize(leaves.front());
+    if (record->visual.Width() != size)
+      record->visual.Width(size);
+    if (record->visual.Height() != size)
+      record->visual.Height(size);
     PaintNetwork(record->visual, brush);
+  }
   HideLeaves(record, leaves);
 }
 inline void Refresh(std::shared_ptr<Record> const &record) {
-  if (stopping)
+  if (stopping || std::exchange(record->refreshing, true))
     return;
+  struct RefreshGuard {
+    bool &flag;
+    ~RefreshGuard() { flag = false; }
+  } guard{record->refreshing};
+  record->glyphScanPending = false;
   auto icon = record->icon.get();
   if (!icon) {
     if (record->timer)
       record->timer.Stop();
     return;
+  }
+  WatchLeaves(record, icon);
+  if (record->timer) {
+    if (record->watchedLeaves.empty() || record->leafWatchesFailed)
+      record->timer.Start();
+    else
+      record->timer.Stop();
   }
   auto settings = SettingsSnapshot();
   if (!settings.trayMiddleClickMute)
@@ -744,10 +871,8 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     record->kind = kind;
     if (kind == 2)
       record->networkSeen = true;
-    // Attached: volume changes arrive as pulses (VolumeChanged) and the glyph
-    // callbacks keep the native leaves hidden, so the timer is only a slow
-    // safety net; the network glyph follows the shell's own glyph changes,
-    // which have no event here.
+    // Audio/network pulses and Text/Glyph callbacks drive updates. Poll only
+    // while a template has no observable glyph leaves yet.
     if (record->timer)
       record->timer.Interval(kind == 2 ? std::chrono::seconds(1) : std::chrono::seconds(2));
   }
@@ -873,8 +998,8 @@ inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l
       std::vector<std::shared_ptr<Record>> local;
       {
         std::lock_guard lock(recordsMutex);
-        for (auto const &record : records)
-          if (record->taskbar == window && record->attached)
+        for (auto const &record : Records())
+          if (record->taskbar == window)
             local.push_back(record);
       }
       unsigned generation = redrawGeneration;
@@ -930,12 +1055,14 @@ inline void VolumeChanged() {
     pulse->Post();
 }
 inline void RefreshSettings() {
+  if (stopping)
+    return;
   for (auto taskbar : Taskbars())
     Dispatch(taskbar, [taskbar] {
       std::vector<std::shared_ptr<Record>> local;
       {
         std::lock_guard lock(recordsMutex);
-        for (auto const &record : records)
+        for (auto const &record : Records())
           if (record->taskbar == taskbar)
             local.push_back(record);
       }
@@ -953,7 +1080,7 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
   EnsurePulse(taskbar);
   {
     std::lock_guard lock(recordsMutex);
-    for (auto const &r : records)
+    for (auto const &r : Records())
       if (r->thread == GetCurrentThreadId() && r->icon.get() == element)
         return;
   }
@@ -968,10 +1095,19 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
       try {
         r->attempts = 0;
         Refresh(r);
-        if (r->attached || InControlCenter(r->icon.get()))
+        if ((r->watchedLeaves.empty() || r->leafWatchesFailed) &&
+            (r->attached || InControlCenter(r->icon.get())))
           r->timer.Start();
       } catch (...) {
         Wh_Log(L"Volume icon attach failed");
+      }
+  });
+  record->layout = element.LayoutUpdated([weak](auto &&, auto &&) {
+    if (auto r = weak.lock(); r && !stopping && r->glyphScanPending)
+      try {
+        Refresh(r);
+      } catch (...) {
+        Wh_Log(L"Tray template update: %08X", winrt::to_hresult());
       }
   });
   record->timer = X::DispatcherTimer();
@@ -988,10 +1124,11 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
   });
   {
     std::lock_guard lock(recordsMutex);
-    records.push_back(record);
+    Records().push_back(record);
   }
   Refresh(record);
-  if (record->attached || InControlCenter(element))
+  if ((record->watchedLeaves.empty() || record->leafWatchesFailed) &&
+      (record->attached || InControlCenter(element)))
     record->timer.Start();
 }
 inline void Walk(X::DependencyObject const &node, HWND taskbar) {
@@ -1235,6 +1372,9 @@ inline bool Initialize(HINSTANCE instance) {
       {{LR"(const CTaskBand::`vftable'{for `ITaskListWndSite'})"}, &siteVtable},
       {{LR"(public: virtual class std::shared_ptr<class TaskbarHost> __cdecl CTaskBand::GetTaskbarHost(void)const )"},
        &getHost},
+      {{LR"(const CSecondaryTaskBand::`vftable'{for `ITaskListWndSite'})"}, &secondarySiteVtable, nullptr, true},
+      {{LR"(public: virtual class std::shared_ptr<class TaskbarHost> __cdecl CSecondaryTaskBand::GetTaskbarHost(void)const )"},
+       &getSecondaryHost, nullptr, true},
       {{LR"(public: int __cdecl TaskbarHost::FrameHeight(void)const )"}, &frameHeight},
       {{LR"(public: void __cdecl std::_Ref_count_base::_Decref(void))"}, &decref}};
   if (!WindhawkUtils::HookSymbols(taskbar, roots, ARRAYSIZE(roots), &shellSymbolOptions))
@@ -1264,7 +1404,7 @@ inline void AttachExisting() {
   size_t attached = 0;
   {
     std::lock_guard lock(recordsMutex);
-    for (auto const &r : records)
+    for (auto const &r : Records())
       if (r->attached)
         attached++;
   }
@@ -1278,15 +1418,14 @@ inline void CleanupThreadRecords() {
   std::vector<MenuEntry> menus;
   {
     std::lock_guard lock(recordsMutex);
-    for (auto const &record : records)
+    for (auto const &record : Records())
       if (record->thread == GetCurrentThreadId())
         local.push_back(record);
-    std::erase_if(menuEntries, [&](auto &entry) {
+    for (auto const &entry : MenuEntries()) {
       if (entry.thread != GetCurrentThreadId())
-        return false;
-      menus.push_back(std::move(entry));
-      return true;
-    });
+        continue;
+      menus.push_back(entry);
+    }
   }
   for (auto const &entry : menus)
     try {
@@ -1301,6 +1440,11 @@ inline void CleanupThreadRecords() {
         if (auto separator = entry.separator.get(); separator && items.IndexOf(separator, index))
           items.RemoveAt(index);
       }
+      std::lock_guard lock(recordsMutex);
+      std::erase_if(MenuEntries(), [&](auto const &stored) {
+        return stored.thread == entry.thread && stored.click.value == entry.click.value &&
+               stored.menu.get() == entry.menu.get() && stored.item.get() == item;
+      });
     } catch (...) {
       Wh_Log(L"Tray menu cleanup on UI thread %u: %08X", entry.thread, winrt::to_hresult());
     }
@@ -1312,6 +1456,10 @@ inline void CleanupThreadRecords() {
         record->timer = nullptr;
       }
       if (auto icon = record->icon.get()) {
+        if (record->layout.value) {
+          icon.LayoutUpdated(record->layout);
+          record->layout = {};
+        }
         if (record->loaded.value) {
           icon.Loaded(record->loaded);
           record->loaded = {};
@@ -1322,13 +1470,17 @@ inline void CleanupThreadRecords() {
         }
       }
       record->middleGesture = nullptr;
+      for (auto &[identity, watch] : record->watchedLeaves)
+        for (auto &revoke : watch.revoke)
+          revoke();
+      record->watchedLeaves.clear();
       RestoreGlyphs(record);
       RemoveVisual(record);
       record->animated.reset();
       std::lock_guard lock(recordsMutex);
-      auto it = std::find(records.begin(), records.end(), record);
-      if (it != records.end())
-        records.erase(it);
+      auto it = std::find(Records().begin(), Records().end(), record);
+      if (it != Records().end())
+        Records().erase(it);
     } catch (...) {
       Wh_Log(L"Tray record cleanup on UI thread %u: %08X",
              GetCurrentThreadId(), winrt::to_hresult());
@@ -1357,7 +1509,7 @@ inline void Shutdown() {
     audio->Stop();
   {
     std::lock_guard lock(recordsMutex);
-    for (auto const &record : records)
+    for (auto const &record : Records())
       rememberWindow(record->taskbar);
   }
   for (auto window : windows) {
@@ -1373,9 +1525,9 @@ inline void Shutdown() {
   std::map<DWORD, winrt::Windows::UI::Core::CoreDispatcher> remaining;
   {
     std::lock_guard lock(recordsMutex);
-    for (auto const &record : records)
+    for (auto const &record : Records())
       remaining.try_emplace(record->thread, record->dispatcher);
-    for (auto const &entry : menuEntries)
+    for (auto const &entry : MenuEntries())
       remaining.try_emplace(entry.thread, entry.dispatcher);
   }
   for (auto const &[thread, dispatcher] : remaining) {
@@ -1398,12 +1550,14 @@ inline void Shutdown() {
   }
   {
     std::lock_guard lock(recordsMutex);
-    if (records.empty())
-      records.shrink_to_fit();
-    else
-      Wh_Log(L"Retaining %zu tray records on unreachable UI threads", records.size());
-    if (!menuEntries.empty())
-      Wh_Log(L"Retaining %zu tray menu entries on unreachable UI threads", menuEntries.size());
+    if (recordStorage && recordStorage->empty())
+      recordStorage.reset();
+    else if (recordStorage)
+      Wh_Log(L"Retaining %zu tray records on unreachable UI threads", recordStorage->size());
+    if (menuStorage && menuStorage->empty())
+      menuStorage.reset();
+    else if (menuStorage)
+      Wh_Log(L"Retaining %zu tray menu entries on unreachable UI threads", menuStorage->size());
   }
   audio.reset();
 }

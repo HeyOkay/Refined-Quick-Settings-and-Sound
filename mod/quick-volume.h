@@ -2,7 +2,6 @@
 #include "common.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
-#include <winrt/Windows.System.h>
 #include "model.h"
 namespace native {
 // System volume of the Quick Settings row, with the logic of SV on the Sound
@@ -12,41 +11,35 @@ namespace native {
 // slider updates the level through its pipeline and lags behind the pointer.
 // Changes made elsewhere arrive through the endpoint's volume callback (the
 // values come with it, no re-read); a default-device change re-opens the
-// endpoint. Callbacks run on Core Audio threads and only queue work on the UI
-// thread; Close() stops them.
+// endpoint. Core Audio callbacks store plain values and post an integer window
+// message. The UI thread consumes them; no mod delegate enters a Windows queue.
 class QuickVolume {
+  friend struct QuickVolumeTestAccess;
   struct State {
     std::mutex m;
     bool alive = true;
-    winrt::Windows::System::DispatcherQueue queue{nullptr};
-    std::function<void(float, bool)> changed;
-    std::function<void()> reopen;
+    std::shared_ptr<VolumePulse> pulse;
+    bool pendingVolume = false, pendingReopen = false;
+    float value = 0;
+    bool muted = false;
   };
-  static void Post(std::shared_ptr<State> const &state, std::function<void(State &)> work) {
-    winrt::Windows::System::DispatcherQueue queue{nullptr};
-    {
-      std::lock_guard lock(state->m);
-      if (!state->alive)
-        return;
-      queue = state->queue;
-    }
-    if (!queue)
+  static void NotifyVolume(std::shared_ptr<State> const &state, float value, bool muted) {
+    std::lock_guard lock(state->m);
+    if (!state->alive)
       return;
-    auto weak = std::weak_ptr<State>(state);
-    queue.TryEnqueue([weak, work = std::move(work)] {
-      auto s = weak.lock();
-      if (!s)
-        return;
-      {
-        std::lock_guard lock(s->m);
-        if (!s->alive)
-          return;
-      }
-      try {
-        work(*s);
-      } catch (...) {
-      }
-    });
+    state->value = value;
+    state->muted = muted;
+    state->pendingVolume = true;
+    if (state->pulse)
+      state->pulse->Post();
+  }
+  static void NotifyReopen(std::shared_ptr<State> const &state) {
+    std::lock_guard lock(state->m);
+    if (!state->alive)
+      return;
+    state->pendingReopen = true;
+    if (state->pulse)
+      state->pulse->Post();
   }
   struct VolumeNotify : winrt::implements<VolumeNotify, IAudioEndpointVolumeCallback> {
     std::shared_ptr<State> state;
@@ -57,10 +50,7 @@ class QuickVolume {
       float value = data->fMasterVolume;
       bool muted = data->bMuted;
       try {
-        Post(state, [value, muted](State &s) {
-          if (s.changed)
-            s.changed(value, muted);
-        });
+        NotifyVolume(state, value, muted);
       } catch (...) {
       }
       return S_OK;
@@ -73,10 +63,7 @@ class QuickVolume {
                                                      LPCWSTR) noexcept override {
       if (flow == eRender && role == eMultimedia)
         try {
-          Post(state, [](State &s) {
-            if (s.reopen)
-              s.reopen();
-          });
+          NotifyReopen(state);
         } catch (...) {
         }
       return S_OK;
@@ -91,6 +78,8 @@ class QuickVolume {
     }
   };
   std::shared_ptr<State> state_ = std::make_shared<State>();
+  std::function<void(float, bool)> changed_;
+  std::function<void()> reopened_;
   winrt::com_ptr<IMMDeviceEnumerator> enumerator_;
   winrt::com_ptr<IAudioEndpointVolume> volume_;
   winrt::com_ptr<VolumeNotify> volumeNotify_;
@@ -133,19 +122,11 @@ public:
   QuickVolume &operator=(QuickVolume const &) = delete;
   // On the UI thread. `changed(value,muted)` runs there after any change of the
   // endpoint's level or mute; `reopened` after the default device changed.
-  bool Open(std::function<void(float, bool)> changed, std::function<void()> reopened) {
-    state_->queue = winrt::Windows::System::DispatcherQueue::GetForCurrentThread();
-    state_->changed = [this, changed = std::move(changed)](float value, bool muted) {
-      mutedSet_ = muted ? 1 : 0;
-      saved_[id_].Observe(value, muted);
-      if (changed)
-        changed(value, muted);
-    };
-    state_->reopen = [this, reopened = std::move(reopened)] {
-      OpenEndpoint();
-      if (reopened)
-        reopened();
-    };
+  bool Open(std::shared_ptr<VolumePulse> pulse, std::function<void(float, bool)> changed,
+            std::function<void()> reopened) {
+    SetPulse(std::move(pulse));
+    changed_ = std::move(changed);
+    reopened_ = std::move(reopened);
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
                                 __uuidof(IMMDeviceEnumerator), enumerator_.put_void())))
       return false;
@@ -156,13 +137,49 @@ public:
     OpenEndpoint();
     return bool(volume_);
   }
+  // Called on the UI thread after Runtime has installed its window subclass.
+  void SetPulse(std::shared_ptr<VolumePulse> pulse) {
+    std::lock_guard lock(state_->m);
+    if (!state_->alive)
+      return;
+    state_->pulse = std::move(pulse);
+    if (state_->pulse && (state_->pendingVolume || state_->pendingReopen))
+      state_->pulse->Post();
+  }
+  void ProcessPending() {
+    bool volume, reopen, muted;
+    float value;
+    {
+      std::lock_guard lock(state_->m);
+      if (!state_->alive)
+        return;
+      volume = std::exchange(state_->pendingVolume, false);
+      reopen = std::exchange(state_->pendingReopen, false);
+      value = state_->value;
+      muted = state_->muted;
+    }
+    // A queued value can belong to the previous endpoint. Reopening reads the
+    // new device instead of applying that stale notification to the slider.
+    if (reopen) {
+      OpenEndpoint();
+      if (reopened_)
+        reopened_();
+    } else if (volume) {
+      mutedSet_ = muted ? 1 : 0;
+      saved_[id_].Observe(value, muted);
+      if (changed_)
+        changed_(value, muted);
+    }
+  }
   void Close() {
     {
       std::lock_guard lock(state_->m);
       state_->alive = false;
-      state_->changed = {};
-      state_->reopen = {};
+      state_->pulse.reset();
+      state_->pendingVolume = state_->pendingReopen = false;
     }
+    changed_ = {};
+    reopened_ = {};
     try {
       CloseEndpoint();
     } catch (...) {
