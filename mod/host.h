@@ -79,12 +79,10 @@ inline bool HookControlCenter(HMODULE controlCenter, bool applyNow) {
        PageFocus},
   };
   bool ok = WindhawkUtils::HookSymbols(controlCenter, controlCenterDllHooks,
-                                       ARRAYSIZE(controlCenterDllHooks), &shellSymbolOptions) &&
+                                       ARRAYSIZE(controlCenterDllHooks)) &&
             originalViewFocus && originalViewConnect && originalPageFocus;
-  if (ok) {
+  if (ok)
     HookQuickRows(controlCenter);
-    slider_tooltip::HookDelay();
-  }
   if (ok && applyNow)
     ok = Wh_ApplyHookOperations();
   discoveryState = ok ? 2 : 3;

@@ -58,7 +58,7 @@ The interface is available in English, Russian, Spanish, German, Brazilian Portu
 
 Requires Windows 11 24H2 or later (x64 or ARM64). ARM64 has not been tested; **Rows of tiles** keeps Windows' native row count there.
 
-Instant slider-value tooltips require locally cached Windows symbols. If these are unavailable, Windows' normal hover delay is retained. This optional override does not download symbols or online cache files during initialization.
+Instant slider-value tooltips use the native pointer-handler vtable and do not require Windows.UI.Xaml.dll symbols. If the required native handlers are unavailable, Windows' normal hover delay is retained.
 
 Disable other mods or styling rules that modify the same Quick Settings, Sound or taskbar volume elements.
 

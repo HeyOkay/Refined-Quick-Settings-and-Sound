@@ -41,15 +41,6 @@ namespace P = C::Primitives;
 namespace M = X::Media;
 namespace D = X::Data;
 using winrt::Windows::Foundation::IInspectable;
-// Windhawk skips its default online cache for local mods. Use the catalog
-// cache explicitly only in local builds. Published mods use Windhawk's default.
-inline constexpr WH_HOOK_SYMBOLS_OPTIONS shellSymbolOptions{
-    .optionsSize = sizeof(WH_HOOK_SYMBOLS_OPTIONS),
-    .onlineCacheUrl = std::wstring_view(WH_MOD_ID).starts_with(L"local@")
-                          ? L"https://ramensoftware.github.io/windhawk-mod-symbol-cache/"
-                            L"refined-quick-settings-and-sound/"
-                          : nullptr,
-};
 inline std::atomic<bool> stopping = false;
 inline HMODULE module = nullptr;
 struct ModSettings {

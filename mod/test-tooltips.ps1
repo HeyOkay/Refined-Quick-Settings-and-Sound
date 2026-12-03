@@ -42,7 +42,7 @@ if not k.EndUpdateResourceW(h,False): raise C.WinError(C.get_last_error())
  $results | Write-Output
  # XAML shutdown may terminate its desktop host; require all completion
  # markers as well as a successful exit to avoid accepting an early exit.
- if($testExit -or @($results | Where-Object { $_ -like 'PASS:*' }).Count -ne 3){
+ if($testExit -or @($results | Where-Object { $_ -like 'PASS:*' }).Count -ne 9){
    throw "Tooltip lifetime tests did not complete successfully (exit $testExit)"
  }
 } finally {

@@ -86,7 +86,7 @@ The interface is available in English, Russian, Spanish, German, Brazilian Portu
 
 Requires Windows 11 24H2 or later (x64 or ARM64). ARM64 has not been tested; **Rows of tiles** keeps Windows' native row count there.
 
-Instant slider-value tooltips require locally cached Windows symbols. If these are unavailable, Windows' normal hover delay is retained. This optional override does not download symbols or online cache files during initialization.
+Instant slider-value tooltips use the native pointer-handler vtable and do not require Windows.UI.Xaml.dll symbols. If the required native handlers are unavailable, Windows' normal hover delay is retained.
 
 ## Usage
 
@@ -943,6 +943,11 @@ void Wh_ModAfterInit() {
     native::tray::AttachExisting();
   } else
     native::AfterHostInit();
+}
+void Wh_ModBeforeUninit() {
+  native::stopping = true;
+  // Late UI-thread hook installation must finish before Windhawk removes hooks.
+  std::lock_guard lock(native::slider_tooltip::installMutex);
 }
 void Wh_ModUninit() {
   native::stopping = true;
