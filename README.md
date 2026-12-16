@@ -14,7 +14,7 @@ Everything runs inside the shell's own panels (ShellHost). The system Acrylic, f
 
 **Quick Settings**
 
-- Choose up to five **Additional shortcuts** to the right of **Settings**, including Notifications, Graphics, Advanced network settings, Power and Windows Update. Empty slots and duplicate shortcuts are skipped. The Display shortcut is also skipped when the brightness row already has a Display button.
+- Choose up to four **Additional shortcuts** to the right of **Settings**. Empty slots and duplicates are skipped. **Display settings** appears here automatically when the brightness row has no Display button.
 - **Display brightness** uses the Windows slider in the default **Auto** mode and falls back to DDC/CI on compatible monitors with DDC/CI enabled. **Disable** hides the brightness row.
 - The mod places Night light and Display settings beside the brightness slider. If the native slider cannot be moved, Windows keeps its original row. Night light uses the native quick action when available and opens Night light settings otherwise.
 - On devices with a battery, the battery button moves into the **Settings** row.

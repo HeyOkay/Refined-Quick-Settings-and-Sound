@@ -6,7 +6,37 @@
 namespace native::tray {
 // Stable IDs for Windhawk storage, independent of display names and locale.
 // Keep the battery's position even on a taskbar where it is currently absent.
-enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined };
+enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications };
+enum class PanelPage { Closed, Quick, Bluetooth, Network, Sound, Other };
+enum class PanelAction { Open, Dismiss, SwitchToQuick };
+
+// Resolve a pixel against the same rounded edges used by the taskbar island.
+// Adjacent buttons share an edge even at fractional display scales.
+inline bool InTrayButton(double x, double y, double left, double top,
+                         double width, double height, double scale) {
+  return scale > 0 && x >= std::round(left * scale) && x < std::round((left + width) * scale) &&
+         y >= std::round(top * scale) && y < std::round((top + height) * scale);
+}
+
+inline TrayPart ActiveButton(PanelPage page) {
+  switch (page) {
+  case PanelPage::Bluetooth: return TrayPart::Bluetooth;
+  case PanelPage::Network: return TrayPart::Network;
+  case PanelPage::Sound: return TrayPart::Sound;
+  case PanelPage::Other:
+  case PanelPage::Quick: return TrayPart::Quick;
+  default: return TrayPart::None;
+  }
+}
+
+inline PanelAction ActionFor(TrayPart part, PanelPage page) {
+  if (part == TrayPart::Quick && page != PanelPage::Closed && page != PanelPage::Quick)
+    return PanelAction::SwitchToQuick;
+  if (part != TrayPart::None && part == ActiveButton(page))
+    return PanelAction::Dismiss;
+  return PanelAction::Open;
+}
+
 using ButtonOrder = std::array<TrayPart, 5>;
 inline constexpr ButtonOrder defaultOrder{TrayPart::Bluetooth, TrayPart::Network, TrayPart::Sound,
                                          TrayPart::Battery, TrayPart::Quick};

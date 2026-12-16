@@ -14,6 +14,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     M::TranslateTransform shift;
     ButtonSlide slide;
     double origin = 0, size = 0;
+    X::VisualStateGroup states{nullptr};
   };
   C::Grid grid_;
   std::vector<Cell> cells_;
@@ -28,6 +29,59 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   ULONGLONG releasedAt_ = 0;
   winrt::event_token frame_{};
   Journal handlers_;
+  TrayPart active_ = TrayPart::None;
+  TrayPart languageHover_ = TrayPart::None;
+  Journal stateHandlers_;
+
+  // OmniButton already defines checked variants for normal, hover and press.
+  // Keep the shell's pointer feedback while selecting just the active page.
+  void SyncState(TrayPart part, C::ItemsControl const &button, X::VisualStateGroup const &group) {
+    auto state = group.CurrentState();
+    if (!state || stopping)
+      return;
+    auto name = state.Name();
+    bool active = active_ == part;
+    PCWSTR target = nullptr;
+    if (name == L"Normal" || name == L"Checked")
+      target = active ? L"Checked" : L"Normal";
+    else if (name == L"PointerOver" || name == L"CheckedPointerOver")
+      target = active ? L"CheckedPointerOver" : L"PointerOver";
+    else if (name == L"Pressed" || name == L"CheckedPressed")
+      target = active ? L"CheckedPressed" : L"Pressed";
+    if (target && name != target)
+      X::VisualStateManager::GoToState(button, target, true);
+  }
+  void BindStates() {
+    stateHandlers_.Restore();
+    for (auto &cell : cells_) {
+      cell.states = nullptr;
+      auto button = cell.button;
+      if (!M::VisualTreeHelper::GetChildrenCount(button))
+        continue;
+      auto root = M::VisualTreeHelper::GetChild(button, 0).try_as<X::FrameworkElement>();
+      if (!root)
+        continue;
+      for (auto const &group : X::VisualStateManager::GetVisualStateGroups(root)) {
+        if (group.Name() != L"CommonStates")
+          continue;
+        cell.states = group;
+        auto token = group.CurrentStateChanged(
+            [weak = weak_from_this(), part = cell.part](auto const &, auto const &) {
+              try {
+                if (auto self = weak.lock())
+                  for (auto const &cell : self->cells_)
+                    if (cell.part == part && cell.states)
+                      self->SyncState(part, cell.button, cell.states);
+              } catch (...) {
+                Wh_Log(L"Tray button state: %08X", winrt::to_hresult());
+              }
+            });
+        stateHandlers_.undo.push_back([group, token] { group.CurrentStateChanged(token); });
+        SyncState(cell.part, button, group);
+        break;
+      }
+    }
+  }
 
   void Arrange(ButtonOrder order) {
     order_ = order;
@@ -220,6 +274,46 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
 
 public:
   ~ButtonStrip() { StopFrames(); }
+  HWND Taskbar() const { return taskbar_; }
+  TrayPart HitTest(POINT screen) const {
+    auto root = grid_.XamlRoot();
+    if (!root || !grid_.IsLoaded() || !ScreenToClient(taskbar_, &screen))
+      return TrayPart::None;
+    auto scale = root.RasterizationScale();
+    for (auto const &cell : cells_) {
+      auto const &button = cell.button;
+      if (!button.IsEnabled() || button.Visibility() != X::Visibility::Visible)
+        continue;
+      auto pos = button.TransformToVisual(nullptr).TransformPoint({0, 0});
+      if (InTrayButton(screen.x, screen.y, pos.X, pos.Y, button.ActualWidth(),
+                       button.ActualHeight(), scale))
+        return cell.part;
+    }
+    return TrayPart::None;
+  }
+  void SetActive(TrayPart part) {
+    if (active_ == part)
+      return;
+    auto old = std::exchange(active_, part);
+    for (auto const &cell : cells_)
+      if (cell.states && (cell.part == old || cell.part == part))
+        SyncState(cell.part, cell.button, cell.states);
+  }
+  // The input switcher covers the taskbar, so XAML receives no PointerEntered
+  // or PointerExited. Use the same OmniButton states as a real mouse hover.
+  void SetLanguageHover(TrayPart part) {
+    if (languageHover_ == part)
+      return;
+    auto old = std::exchange(languageHover_, part);
+    for (auto const &cell : cells_) {
+      if ((cell.part != old && cell.part != part) || !cell.states || !cell.button.IsEnabled())
+        continue;
+      bool over = cell.part == part;
+      auto target = cell.part == active_ ? (over ? L"CheckedPointerOver" : L"Checked")
+                                         : (over ? L"PointerOver" : L"Normal");
+      X::VisualStateManager::GoToState(cell.button, target, true);
+    }
+  }
   bool SuppressClick() const { return drag_.active || GetTickCount64() < suppressUntil_; }
   C::Grid Grid() const { return grid_; }
 
@@ -255,6 +349,16 @@ public:
     Arrange(DecodeOrder(Wh_GetIntValue(buttonOrderKey, 0)));
     for (auto const &cell : cells_)
       grid_.Children().Append(cell.button);
+
+    auto loaded = grid_.Loaded([weak = weak_from_this()](auto const &, auto const &) {
+      try {
+        if (auto self = weak.lock(); self && !stopping)
+          self->BindStates();
+      } catch (...) {
+        Wh_Log(L"Bind tray states: %08X", winrt::to_hresult());
+      }
+    });
+    handlers_.undo.push_back([grid = grid_, loaded] { grid.Loaded(loaded); });
 
     for (auto event : {X::UIElement::PointerPressedEvent(), X::UIElement::PointerMovedEvent(),
                        X::UIElement::PointerReleasedEvent(), X::UIElement::PointerCanceledEvent()}) {

@@ -21,8 +21,9 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
   if (rows.size() == 1 && rows.front() >= L'1' && rows.front() <= L'4')
     settings.quickActionRows = rows.front() - L'0';
 
+  // Keep the existing keys for slots 2–5. The old first slot is now automatic.
   for (size_t i = 0; i < settings.quickShortcuts.size(); ++i) {
-    auto key = L"quickSettings.additionalShortcuts.shortcut" + std::to_wstring(i + 1);
+    auto key = L"quickSettings.additionalShortcuts.shortcut" + std::to_wstring(i + 2);
     settings.quickShortcuts[i] = sound::ParseQuickShortcut(readString(key.c_str()));
   }
 

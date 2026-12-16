@@ -211,6 +211,8 @@ struct Record {
   bool suppressMiddleTap = false;
   ULONGLONG middleReleasedAt = 0;
   Journal glyphJournal;
+  Journal networkFit;
+  X::FrameworkElement fittedNetwork{nullptr};
   std::shared_ptr<AnimatedVolume> animated;
   unsigned redrawn = 0;
   std::vector<std::function<void()>> glyphRevoke;
@@ -464,6 +466,7 @@ inline void WatchLeaves(std::shared_ptr<Record> const &record, X::FrameworkEleme
 }
 } // namespace native::tray
 #include "tray-buttons.h"
+#include "tray-language.h"
 namespace native::tray {
 inline bool InControlCenter(X::FrameworkElement const &element) {
   return TrayPartOf(element) != TrayPart::None;
@@ -768,6 +771,23 @@ inline void RefreshNetwork(std::shared_ptr<Record> const &record, X::FrameworkEl
   }
   HideLeaves(record, leaves);
 }
+// The same IconView can switch between Ethernet and Wi-Fi without reloading.
+// Restore the native transform as soon as the wired glyph goes away.
+inline void FitWiredGlyph(Record &record, X::FrameworkElement const &icon) {
+  X::FrameworkElement glyph{nullptr};
+  if (icon.IsLoaded() && FittedGlyphSize(icon) != 16. &&
+      Find(icon, [](auto const &node) { return NetworkLeaf(node) != 0; }))
+    glyph = Find(icon, [](auto const &node) { return Class(node) == L"SystemTray.TextIconContent"; });
+  if (glyph == record.fittedNetwork)
+    return;
+  record.networkFit.Restore();
+  record.fittedNetwork = nullptr;
+  if (!glyph)
+    return;
+  FitTrayGlyphLayers(glyph, FittedGlyphSize(icon) / 16., &record.networkFit);
+  record.fittedNetwork = glyph;
+}
+
 inline void Refresh(std::shared_ptr<Record> const &record) {
   if (stopping || std::exchange(record->refreshing, true))
     return;
@@ -783,6 +803,9 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     return;
   }
   WatchLeaves(record, icon);
+  auto part = TrayPartOf(icon);
+  if (part == TrayPart::Network)
+    FitWiredGlyph(*record, icon);
   if (record->timer) {
     if (record->watchedLeaves.empty() || record->leafWatchesFailed)
       record->timer.Start();
@@ -792,7 +815,7 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
   auto settings = SettingsSnapshot();
   if (!settings.trayMiddleClickMute)
     record->suppressMiddleTap = false;
-  if (settings.trayMiddleClickMute && !record->middleGesture && InControlCenter(icon) &&
+  if (settings.trayMiddleClickMute && !record->middleGesture && part != TrayPart::None &&
       Find(icon, [](auto const &node) { return VolumeLeaf(node); }))
     try {
       AttachMiddleMute(record, icon);
@@ -820,7 +843,7 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     }
   }
   if (!record->attached) {
-    if (!InControlCenter(icon)) {
+    if (part == TrayPart::None) {
       if (record->timer)
         record->timer.Stop();
       return;
@@ -909,7 +932,7 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     parent.Children().Append(replacement);
     record->visual = replacement;
     record->animated = std::move(animated);
-    record->separateSpeaker = TrayPartOf(icon) == TrayPart::Sound;
+    record->separateSpeaker = part == TrayPart::Sound;
   }
   record->animated->Update(state.master, state.muted, true, record->separateSpeaker ? icon : nullptr);
   // Never hide the old image before its replacement is attached. No clipping
@@ -972,6 +995,49 @@ inline std::mutex pulsesMutex;
 inline std::map<HWND, std::shared_ptr<VolumePulse>> pulses;
 inline void RetrySoundTap();
 inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l, DWORD_PTR) {
+  if (languageHoverMessage && message == languageHoverMessage) {
+    try {
+      HandleLanguageHover(window);
+    } catch (...) {
+      Wh_Log(L"Input switcher hover: %08X", winrt::to_hresult());
+    }
+    return 0;
+  }
+  if (message == WM_TIMER && languageTap && languageTap->taskbar == window && languageTap->token == w) {
+    if (!stopping && !updatingButtons && GetTickCount64() < languageTap->notificationDeadline &&
+        !(GetAsyncKeyState(VK_ESCAPE) & 0x8000)) {
+      auto panel = languageTap->foreground;
+      if (!WindowShown(panel))
+        try {
+          FinishLanguageTap(window, panel);
+        } catch (...) {
+          Wh_Log(L"Input switcher after notifications: %08X", winrt::to_hresult());
+        }
+    } else {
+      CancelLanguageTap();
+    }
+    return 0;
+  }
+  if (languageClickMessage && message == languageClickMessage) {
+    try {
+      HandleLanguageClick(window, w);
+    } catch (...) {
+      Wh_Log(L"Tray button from input switcher: %08X", winrt::to_hresult());
+    }
+    return 0;
+  }
+  if (trayPageMessage && message == trayPageMessage) {
+    if (!stopping && !updatingButtons && splitBars)
+      try {
+        if (auto it = splitBars->find(window); it != splitBars->end())
+          it->second->PageChanged(reinterpret_cast<HWND>(w), l != 0);
+        if (l && languageTap)
+          FinishLanguageTap(window, reinterpret_cast<HWND>(w));
+      } catch (...) {
+        Wh_Log(L"Tray panel selection: %08X", winrt::to_hresult());
+      }
+    return 0;
+  }
   if (message == soundShownMessage) {
     if (soundTap && soundTap->taskbar == window && soundTap->token == w &&
         reinterpret_cast<LPARAM>(soundTap->monitor) == l)
@@ -1026,6 +1092,8 @@ inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l
       splitBars->erase(window);
     if (soundTap && soundTap->taskbar == window)
       CancelSoundTap();
+    if (languageTap && languageTap->taskbar == window)
+      CancelLanguageTap();
     {
       std::lock_guard lock(pulsesMutex);
       if (auto it = pulses.find(window); it != pulses.end()) {
@@ -1232,7 +1300,7 @@ inline bool SoundPageShown(HMONITOR monitor) {
       return true;
   return false;
 }
-inline HWND SoundTaskbar(X::FrameworkElement const &icon, bool mouse) {
+inline HWND IconTaskbar(X::FrameworkElement const &icon, bool mouse) {
   auto root = icon.XamlRoot();
   POINT cursor{};
   bool haveCursor = mouse && GetCursorPos(&cursor);
@@ -1285,6 +1353,7 @@ inline void RetrySoundTap() {
 }
 inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot) {
   auto &args = *static_cast<X::Input::TappedRoutedEventArgs *>(argsSlot);
+  CancelLanguageTap();
   CancelSoundTap();
   auto settings = SettingsSnapshot();
   if (!stopping && (settings.quickSoundAccess || settings.trayMiddleClickMute ||
@@ -1306,7 +1375,18 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
                 return;
               }
           auto part = TrayPartOf(icon);
-          if ((part == TrayPart::Network || part == TrayPart::Battery) && ActivateTrayPart(part)) {
+          if (part == TrayPart::None && Find(icon, [](auto const &child) {
+                return Class(child) == L"SystemTray.LanguageTextIconContent";
+              }) && BeginLanguageTap(IconTaskbar(icon, args.PointerDeviceType() ==
+                                         winrt::Windows::Devices::Input::PointerDeviceType::Mouse),
+                                      self, icon, sender, args)) {
+            args.Handled(true);
+            args = nullptr;
+            return;
+          }
+          if ((part == TrayPart::Network || part == TrayPart::Battery) &&
+              ClickTrayPart(IconTaskbar(icon, args.PointerDeviceType() ==
+                                         winrt::Windows::Devices::Input::PointerDeviceType::Mouse), part)) {
             args.Handled(true);
             args = nullptr;
             return;
@@ -1324,7 +1404,12 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
             return;
           }
           if (settings.quickSoundAccess)
-            if (auto taskbar = SoundTaskbar(icon, mouse)) {
+            if (auto taskbar = IconTaskbar(icon, mouse)) {
+              if (settings.separateTrayButtons && ClickTrayPart(taskbar, TrayPart::Sound)) {
+                args.Handled(true);
+                args = nullptr;
+                return;
+              }
               auto monitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL);
               auto token = SoundRequestToken(GetTickCount64(), ++nextSoundTap);
               if (monitor && (SoundPageShown(monitor) ||
@@ -1348,6 +1433,19 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
     }
   CancelSoundTap();
   originalTapped(self, sender, argsSlot);
+}
+inline void FinishLanguageTap(HWND bar, HWND panel) {
+  if (!languageTap || languageTap->taskbar != bar || languageTap->foreground != panel)
+    return;
+  auto tap = std::move(*languageTap);
+  languageTap.reset();
+  KillTimer(bar, tap.token);
+  if (stopping || !tap.icon.IsLoaded() || CurrentPanel(bar).window || GetAsyncKeyState(VK_ESCAPE) < 0 ||
+      !SettingsSnapshot().separateTrayButtons)
+    return;
+  tap.args.Handled(tap.handled);
+  auto slot = winrt::detach_abi(tap.args);
+  originalTapped(tap.self, tap.sender, &slot);
 }
 inline bool HookTray(HMODULE module) {
   // Undecorated names verified against the same RVAs in both cached SystemTray PDBs.
@@ -1463,6 +1561,8 @@ inline void ReleaseRecord(std::shared_ptr<Record> const &record) {
       for (auto &revoke : watch.revoke)
         revoke();
     record->watchedLeaves.clear();
+    record->networkFit.Restore();
+    record->fittedNetwork = nullptr;
     RestoreGlyphs(record);
     RemoveVisual(record);
     record->animated.reset();
@@ -1493,6 +1593,7 @@ inline void ReleaseSplitIcons(X::FrameworkElement const &button) {
 // All XAML cleanup and the final Record destruction stay on the owner thread.
 // Leave a record in the no_destroy vector if cleanup fails partway through.
 inline void CleanupThreadRecords() {
+  CancelLanguageTap();
   CancelSoundTap();
   splitBars.reset();
   std::vector<std::shared_ptr<Record>> local;

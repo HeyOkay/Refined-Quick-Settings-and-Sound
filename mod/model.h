@@ -26,9 +26,8 @@ inline PCWSTR Text(PCWSTR english, PCWSTR russian, PCWSTR spanish, PCWSTR german
 enum class QuickShortcut {
   None, Display, Network, Bluetooth, Apps, Notifications, Graphics, NetworkSettings, Power, Update
 };
-using QuickShortcutSlots = std::array<QuickShortcut, 5>;
+using QuickShortcutSlots = std::array<QuickShortcut, 4>;
 inline QuickShortcut ParseQuickShortcut(std::wstring_view value) {
-  if (value == L"display") return QuickShortcut::Display;
   if (value == L"network") return QuickShortcut::Network;
   if (value == L"bluetooth") return QuickShortcut::Bluetooth;
   if (value == L"apps") return QuickShortcut::Apps;
@@ -42,9 +41,12 @@ inline QuickShortcut ParseQuickShortcut(std::wstring_view value) {
 inline std::vector<QuickShortcut> QuickShortcuts(QuickShortcutSlots const &slots,
                                                 bool displayBelow) {
   std::vector<QuickShortcut> result;
+  // Display is built in. Keep it in the header only if the brightness row
+  // doesn't already provide it.
+  if (!displayBelow)
+    result.push_back(QuickShortcut::Display);
   for (auto action : slots)
-    if (action != QuickShortcut::None &&
-        !(action == QuickShortcut::Display && displayBelow) &&
+    if (action != QuickShortcut::None && action != QuickShortcut::Display &&
         std::find(result.begin(), result.end(), action) == result.end())
       result.push_back(action);
   return result;

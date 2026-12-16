@@ -115,6 +115,37 @@ int main() {
           slide.Move(151, 32, 0) || slide.position != 32)
         return 38;
       std::puts("PASS: 3000 tray moves, stored order validation, drag threshold, clamping and reversal");
+      for (auto [page, own] : {std::pair{PanelPage::Network, TrayPart::Network},
+                               std::pair{PanelPage::Bluetooth, TrayPart::Bluetooth},
+                               std::pair{PanelPage::Sound, TrayPart::Sound},
+                               std::pair{PanelPage::Quick, TrayPart::Quick}}) {
+        if (ActiveButton(page) != own || ActionFor(own, page) != PanelAction::Dismiss)
+          return 39;
+        for (auto button : defaultOrder) {
+          if (ActionFor(button, PanelPage::Closed) != PanelAction::Open)
+            return 40;
+          if (button != own && ActionFor(button, page) !=
+                                   (button == TrayPart::Quick ? PanelAction::SwitchToQuick
+                                                             : PanelAction::Open))
+            return 41;
+        }
+      }
+      if (ActiveButton(PanelPage::Closed) != TrayPart::None ||
+          ActionFor(TrayPart::Quick, PanelPage::Other) != PanelAction::SwitchToQuick)
+        return 42;
+      std::puts("PASS: active tray button follows the page, repeated clicks dismiss, QS switches from L2");
+      for (double dpi : {1., 1.25, 1.5, 1.75, 2.}) {
+        double x = 1754.4, y = 0;
+        auto edge = std::round((x + 32) * dpi);
+        if (!InTrayButton(edge - 1, 0, x, y, 32, 48, dpi) ||
+            InTrayButton(edge, 0, x, y, 32, 48, dpi) ||
+            !InTrayButton(edge, 0, x + 32, y, 32, 48, dpi) ||
+            InTrayButton(std::round(x * dpi) - 1, 0, x, y, 32, 48, dpi) ||
+            InTrayButton(edge, 48 * dpi, x + 32, y, 32, 48, dpi) ||
+            InTrayButton(0, 0, 0, 0, 0, 48, dpi))
+          return 43;
+      }
+      std::puts("PASS: taskbar hit targets exclude neighbors and share rounded boundaries at 100-200%");
     }
     using Right = sound::SystemVolumeRight;
     auto defaults = sound::ParseSoundOptions(L"", L"", L"", L"");
@@ -179,7 +210,7 @@ int main() {
           {L"quickSettings.tileRows", L"2"}, {L"quickSettings.tileShape", L"default"},
           {L"sound.selectorShape", L"default"}, {L"sound.microphoneVolumeMode", L"disabled"},
           {L"sound.spatialSoundMenu", L"enabled"}, {L"sound.systemVolumeRight", L"soundSettings"},
-          {L"quickSettings.additionalShortcuts.shortcut1", L"display"},
+          {L"quickSettings.additionalShortcuts.shortcut1", L"apps"},
           {L"quickSettings.shortcut1", L"none"}, {L"hiddenApplications[0]", L"Old.exe"}};
       auto readInt = [&](PCWSTR key) { return numbers[key]; };
       auto readString = [&](PCWSTR key) { return strings[key]; };
@@ -191,7 +222,7 @@ int main() {
           settings.pillQuickTiles ||
           settings.pillSoundPickers || settings.sound.microphoneAuto || !settings.sound.spatialSound ||
           settings.sound.systemVolumeRight != Right::SoundSettings ||
-          settings.quickShortcuts[0] != Shortcut::Display || !settings.hidden.empty()) {
+          settings.quickShortcuts != sound::QuickShortcutSlots{} || !settings.hidden.empty()) {
         std::puts("FAIL: Old values overrode the grouped defaults");
         return 16;
       }
@@ -207,7 +238,10 @@ int main() {
       strings[L"sound.microphoneVolumeMode"] = L"auto";
       strings[L"sound.spatialSoundMenu"] = L"disabled";
       strings[L"sound.systemVolumeRight"] = L"percentage";
+      strings[L"quickSettings.additionalShortcuts.shortcut2"] = L"notifications";
+      strings[L"quickSettings.additionalShortcuts.shortcut3"] = L"display";
       strings[L"quickSettings.additionalShortcuts.shortcut4"] = L"graphics";
+      strings[L"quickSettings.additionalShortcuts.shortcut5"] = L"update";
       strings[L"sound.hiddenApplications[0]"] = L"New.exe";
       strings[L"sound.hiddenApplications[32]"] = L"Final.exe";
       strings[L"sound.hiddenApplications[65]"] = L"BeyondGap.exe";
@@ -217,7 +251,9 @@ int main() {
           settings.brightnessEnabled || !settings.hideMediaWidget || settings.quickActionRows != 4 ||
           !settings.pillQuickTiles ||
           !settings.pillSoundPickers || !settings.sound.microphoneAuto || settings.sound.spatialSound ||
-          settings.sound.systemVolumeRight != Right::Percentage || settings.quickShortcuts[3] != Shortcut::Graphics ||
+          settings.sound.systemVolumeRight != Right::Percentage ||
+          settings.quickShortcuts != sound::QuickShortcutSlots{
+              Shortcut::Notifications, Shortcut::None, Shortcut::Graphics, Shortcut::Update} ||
           settings.hidden != std::vector<std::wstring>{L"new.exe", L"final.exe"}) {
         std::puts("FAIL: Grouped preferences or sparse hidden-app rows were not applied");
         return 16;
@@ -349,29 +385,30 @@ int main() {
     std::puts("PASS: Quick Settings preserves and restores the native row count per grid");
     using Shortcut = sound::QuickShortcut;
     auto buttons = sound::QuickShortcuts(
-        {Shortcut::Display, Shortcut::None, Shortcut::Display, Shortcut::Power, Shortcut::Power},
-        false);
+        {Shortcut::None, Shortcut::Power, Shortcut::Display, Shortcut::Power}, false);
     auto withoutDisplay = sound::QuickShortcuts(
-        {Shortcut::Display, Shortcut::Network, Shortcut::NetworkSettings, Shortcut::None,
-         Shortcut::Bluetooth}, true);
+        {Shortcut::Network, Shortcut::NetworkSettings, Shortcut::None, Shortcut::Bluetooth}, true);
     auto empty = sound::QuickShortcuts(
-        {Shortcut::Display, Shortcut::Display, sound::ParseQuickShortcut(L"night")}, true);
+        {Shortcut::Display, sound::ParseQuickShortcut(L"display"), sound::ParseQuickShortcut(L"night")}, true);
     auto added = sound::QuickShortcuts(
         {sound::ParseQuickShortcut(L"notifications"), sound::ParseQuickShortcut(L"graphics"),
-         sound::ParseQuickShortcut(L"networkSettings"), sound::ParseQuickShortcut(L"power"),
-         sound::ParseQuickShortcut(L"update")}, false);
-    if (buttons != std::vector{Shortcut::Display, Shortcut::Power} ||
+         sound::ParseQuickShortcut(L"networkSettings"), sound::ParseQuickShortcut(L"update")}, false);
+    if (sound::QuickShortcuts({}, false) != std::vector{Shortcut::Display} ||
+        !sound::QuickShortcuts({}, true).empty() ||
+        buttons != std::vector{Shortcut::Display, Shortcut::Power} ||
         withoutDisplay != std::vector{Shortcut::Network, Shortcut::NetworkSettings,
                                       Shortcut::Bluetooth} ||
         !empty.empty() ||
-        added != std::vector{Shortcut::Notifications, Shortcut::Graphics, Shortcut::NetworkSettings,
-                             Shortcut::Power, Shortcut::Update} ||
+        added != std::vector{Shortcut::Display, Shortcut::Notifications, Shortcut::Graphics,
+                             Shortcut::NetworkSettings, Shortcut::Update} ||
+        sound::ParseQuickShortcut(L"display") != Shortcut::None ||
+        sound::ParseQuickShortcut(L"power") != Shortcut::Power ||
         sound::ParseQuickShortcut(L"apps") != Shortcut::Apps ||
         sound::ParseQuickShortcut(L"unknown") != Shortcut::None) {
       std::puts("FAIL: Quick Settings shortcut order and visibility");
       return 5;
     }
-    std::puts("PASS: Quick Settings shortcuts skip gaps, duplicates and visible slider commands");
+    std::puts("PASS: Display is automatic and four extra shortcuts skip gaps and duplicates");
     sound::WheelVolume wheel;
     if (sound::VolumeWheelStep(0) != 2 || sound::VolumeWheelStep(7) != 7 ||
         wheel.Next(50, 0, 100, 120, 2) != 52 ||

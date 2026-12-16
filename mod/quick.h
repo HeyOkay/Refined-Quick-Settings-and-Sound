@@ -205,7 +205,7 @@ class QuickPage {
   ULONGLONG quickUserAt_ = 0;
   // As ApplyMaster on the Sound page: while the slider is being moved (400 ms
   // after the last own step) the echo of our own writes does not move it back.
-  void ApplyVolume(float value, bool muted, bool available) {
+  void ApplyVolume(float value, bool muted, bool available, bool presenting = false) {
     if (!quickSlider_)
       return;
     quickAvailable_ = available;
@@ -224,23 +224,30 @@ class QuickPage {
       value = float(quickSlider_.Value() / 100);
       muted = value <= 0;
     }
-    QuickGlyph(value, muted);
+    QuickGlyph(value, muted, presenting);
   }
-  void QuickGlyph(float value, bool muted) {
-    if (quickIcon_)
+  void QuickGlyph(float value, bool muted, bool presenting = false) {
+    if (quickIcon_) {
+      auto host = quickIcon_->Isolated();
+      if (quickMute_ && quickMute_.Content() != host) {
+        quickMute_.Content(host);
+        presenting = true;
+      }
       quickIcon_->Update(value, muted, quickAvailable_, view_);
-    else if (int glyph = sound::VolumeIcon(value, muted); quickMute_ && glyph != quickGlyph_) {
+      if (presenting)
+        quickIcon_->RestoreFrame();
+    } else if (int glyph = sound::VolumeIcon(value, muted); quickMute_ && glyph != quickGlyph_) {
       quickMute_.Content(VolumeGlyph(view_, glyph));
       quickGlyph_ = glyph;
     }
   }
-  void RefreshVolume() {
+  void RefreshVolume(bool presenting = false) {
     if (!quickSlider_)
       return;
     float value = 0;
     bool muted = false;
     bool ok = quickVolume_ && quickVolume_->Read(value, muted);
-    ApplyVolume(value, muted, ok);
+    ApplyVolume(value, muted, ok, presenting);
   }
   // The media widget above Quick Settings: the shell hides it a few frames
   // after the Sound command runs, and the panel window's visible area follows
@@ -1661,14 +1668,8 @@ class QuickPage {
     Wh_Log(L"Quick Settings pagination set to %d rows, %u tiles", settings_.quickActionRows,
            grid.Items().Size());
   }
-  // Mute button of the volume row: a button of the mod's own in the same Grid
-  // cell, with the system QA_Volume asset driven by Core Audio and the slider.
-  // The mod's icon cannot live inside the native ToggleButton: the shell owns
-  // that button and puts its own icon and Mute state back.
-  // The volume row: the mod's own slider (QuickVolume) and mute button. The
-  // native slider stays in the layout, transparent, without hit testing, tab
-  // stop or UI Automation presence, so the shell's row keeps its size; the
-  // native ToggleButton leaves the row and is put back on unload.
+  // Keep the Windows mute command. The transparent native slider preserves
+  // the row's layout while QuickVolume drives our slider and speaker icon.
   void VolumeIcon(C::Button const &l2) {
     auto row = Parent(l2).try_as<C::Panel>();
     if (!row)
@@ -1715,6 +1716,14 @@ class QuickPage {
     quickGlyph_ = -2;
     if (quickIcon_)
       mute.Content(quickIcon_->Isolated());
+    Keep(mute.Loaded(winrt::auto_revoke, [this](auto &&, auto &&) {
+      try {
+        if (!restoring_ && quickIcon_)
+          RefreshVolume(true);
+      } catch (...) {
+        Wh_Log(L"Quick volume reload: %08X", winrt::to_hresult());
+      }
+    }));
     // Slider: as master_ on the Sound page; geometry and thin look follow in Sliders().
     C::Slider mine;
     if (auto style = Resource(view_, L"HeaderIconSliderStyle").try_as<X::Style>())
@@ -2156,7 +2165,7 @@ class QuickPage {
         Footer(l1);
         return;
       }
-      RefreshVolume();
+      RefreshVolume(opening);
       // Reopening an intact view does not require traversing every tile,
       // creating geometry or reapplying styles. The normal maintenance pass
       // still handles recycled controls and changes while the panel is open.
@@ -2180,7 +2189,7 @@ class QuickPage {
                 // The native entrance animation measures immediately. Settle
                 // footer visibility before revealing QS, not on the 200-ms tick.
                 Footer(g);
-                RefreshVolume();
+                RefreshVolume(true);
                 if (g.Opacity() == 0)
                   g.Opacity(1);
                 if (auto media = FindMedia(view_)) {

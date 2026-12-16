@@ -4,6 +4,7 @@
 
 namespace native::tray {
 inline void ReleaseSplitIcons(X::FrameworkElement const &button);
+inline void WatchLanguagePanel(HWND taskbar, Journal &changes);
 
 inline TrayPart TrayPartOf(X::FrameworkElement const &icon) {
   for (auto node = icon; node; node = Parent(node)) {
@@ -29,22 +30,96 @@ inline bool LaunchTrayUri(PCWSTR uri) {
   return ShellExecuteExW(&info);
 }
 
+// ShellExecute doesn't expose STARTF_FORCEOFFFEEDBACK. Only use the direct
+// route when Windows registers ShellHost for ms-controlcenter. Never execute
+// a command read from the registry.
+inline bool OpenTrayFlyout(PCWSTR uri) {
+  wchar_t directory[MAX_PATH];
+  auto length = GetSystemDirectoryW(directory, ARRAYSIZE(directory));
+  if (!length || length >= ARRAYSIZE(directory))
+    return false;
+  auto host = std::wstring(directory, length) + L"\\ShellHost.exe";
+  wchar_t handler[MAX_PATH + 32];
+  DWORD bytes = sizeof(handler);
+  if (RegGetValueW(HKEY_CLASSES_ROOT, L"ms-controlcenter\\shell\\open\\command", nullptr,
+                   RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, handler, &bytes) != ERROR_SUCCESS ||
+      _wcsicmp(handler, (host + L" url=%1").c_str()) != 0)
+    return false;
+
+  auto command = L"\"" + host + L"\" url=" + uri;
+  STARTUPINFOW startup{sizeof(startup)};
+  startup.dwFlags = STARTF_FORCEOFFFEEDBACK;
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+                      &startup, &process))
+    return false;
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return true;
+}
+
 inline bool ActivateTrayPart(TrayPart part) {
   if (stopping)
     return false;
   switch (part) {
   case TrayPart::Bluetooth:
-    return LaunchTrayUri(L"ms-controlcenter:bluetooth") ||
+    return OpenTrayFlyout(L"ms-controlcenter:bluetooth") ||
+           LaunchTrayUri(L"ms-controlcenter:bluetooth") ||
            LaunchTrayUri(L"ms-actioncenter:controlcenter/bluetooth");
   case TrayPart::Network:
-    return LaunchTrayUri(L"ms-availablenetworks:");
+    return OpenTrayFlyout(L"ms-controlcenter:wifi") || LaunchTrayUri(L"ms-availablenetworks:");
   case TrayPart::Battery:
     return LaunchTrayUri(L"ms-settings:powersleep");
   case TrayPart::Quick:
-    return LaunchTrayUri(L"ms-controlcenter:") || LaunchTrayUri(L"ms-actioncenter:controlcenter");
+    return OpenTrayFlyout(L"ms-controlcenter:") || LaunchTrayUri(L"ms-controlcenter:") ||
+           LaunchTrayUri(L"ms-actioncenter:controlcenter");
   default:
     return false;
   }
+}
+
+struct TrayPanel {
+  HWND window = nullptr;
+  PanelPage page = PanelPage::Closed;
+};
+
+inline TrayPanel CurrentPanel(HWND taskbar) {
+  auto monitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL);
+  if (!monitor)
+    return {};
+  for (HWND window = nullptr;
+       (window = FindWindowExW(nullptr, window, L"ControlCenterWindow", nullptr));) {
+    auto kind = reinterpret_cast<UINT_PTR>(GetPropW(window, trayPageProperty));
+    if (kind && kind <= static_cast<UINT_PTR>(PanelPage::Other) && WindowShown(window) &&
+        MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == monitor)
+      return {window, static_cast<PanelPage>(kind)};
+  }
+  return {};
+}
+
+// The shell treats the root URI as a toggle even when an L2 page is open.
+// In that case wait for the real hide event before requesting the root.
+// A different tray action cancels the request. Never block the taskbar.
+struct PendingQuick {
+  HWND taskbar = nullptr, panel = nullptr;
+  ULONGLONG until = 0;
+};
+inline thread_local PendingQuick pendingQuick;
+
+inline bool ClickTrayPart(HWND taskbar, TrayPart part) {
+  pendingQuick = {};
+  if (stopping)
+    return false;
+  auto current = CurrentPanel(taskbar);
+  auto action = ActionFor(part, current.page);
+  if (action == PanelAction::Open)
+    return ActivateTrayPart(part);
+  if (action == PanelAction::SwitchToQuick)
+    pendingQuick = {taskbar, current.window, GetTickCount64() + 1200};
+  if (ActivateTrayPart(TrayPart::Quick))
+    return true;
+  pendingQuick = {};
+  return false;
 }
 
 // The shell already owns the live IconViewModels, including their tooltips,
@@ -97,6 +172,25 @@ struct TrayModels {
   }
 };
 
+// TextIconContent and its ContainerGrid also anchor the native tooltip.
+// Scale only the centered drawing layers so the anchor stays full height.
+inline void FitTrayGlyphLayers(X::FrameworkElement const &glyph, double scale, Journal *undo = nullptr) {
+  tray::Find(glyph, [&](X::FrameworkElement const &layer) {
+    if (Class(layer) != L"SystemTray.AdaptiveTextBlock")
+      return false;
+    if (undo) {
+      undo->Save(layer, X::UIElement::RenderTransformOriginProperty());
+      undo->Save(layer, X::UIElement::RenderTransformProperty());
+    }
+    M::ScaleTransform fit;
+    fit.ScaleX(scale);
+    fit.ScaleY(scale);
+    layer.RenderTransformOrigin({.5f, .5f});
+    layer.RenderTransform(fit);
+    return false;
+  });
+}
+
 class SplitTray {
   C::ItemsControl original_{nullptr};
   C::StackPanel panel_{nullptr};
@@ -106,6 +200,8 @@ class SplitTray {
   double slot_ = 32;
   bool vertical_ = false;
   double scale_ = 1.;
+  winrt::weak_ref<C::Control> notificationButton_;
+  bool notificationHover_ = false;
   std::shared_ptr<bool> changed_ = std::make_shared<bool>(false);
 
   C::ItemsControl Button(TrayPart part, PCWSTR name) {
@@ -127,29 +223,21 @@ class SplitTray {
     return item;
   }
 
-  // The full-size IconView goes through the same native tap and context
-  // menu handlers as the original. Do not bind a second click handler.
+  // Keep the native tap, context menu and tooltip on the full-size IconView.
   void Native(TrayPart part, PCWSTR name, IInspectable const &model) {
     auto button = Button(part, name);
     button.ItemTemplate(original_.ItemTemplate());
     button.Items().Append(model);
-    if (part == TrayPart::Battery || sound::FittedGlyphSize(scale_) == 16.)
+    if (part != TrayPart::Sound || sound::FittedGlyphSize(scale_) == 16.)
       return;
-    // Scale the entire native multilayer glyph together. Custom Ethernet
-    // and animated volume are siblings outside this native template.
     auto token = button.Loaded([](IInspectable const &sender, auto const &) {
       try {
         auto host = sender.as<X::FrameworkElement>();
         auto glyph = tray::Find(host, [](auto const &e) {
           return Class(e) == L"SystemTray.TextIconContent";
         });
-        if (glyph && !stopping) {
-          M::ScaleTransform fit;
-          fit.ScaleX(FittedGlyphSize(host) / 16.);
-          fit.ScaleY(fit.ScaleX());
-          glyph.RenderTransformOrigin({.5f, .5f});
-          glyph.RenderTransform(fit);
-        }
+        if (glyph && !stopping)
+          FitTrayGlyphLayers(glyph, FittedGlyphSize(host) / 16.);
       } catch (...) {
         Wh_Log(L"Tray glyph fit: %08X", winrt::to_hresult());
       }
@@ -179,16 +267,11 @@ class SplitTray {
       tip.Placement(P::PlacementMode::Top);
       tip.VerticalOffset(12);
     }
-    // Anchor to the button instead of the pointer. The native icon's tooltip
-    // is inset by 3 DIP from the outer edge of the full-height hit target.
+    // Use the full hit target just like the native taskbar buttons.
     auto token = button.SizeChanged([tip](auto const &, X::SizeChangedEventArgs const &args) {
       try {
         auto size = args.NewSize();
-        bool horizontal = tip.Placement() == P::PlacementMode::Top ||
-                          tip.Placement() == P::PlacementMode::Bottom;
-        const float inset = horizontal && size.Height > 6 ? 3.f : 0.f;
-        tip.PlacementRect(winrt::Windows::Foundation::Rect{
-            0, inset, size.Width, size.Height - 2 * inset});
+        tip.PlacementRect(winrt::Windows::Foundation::Rect{0, 0, size.Width, size.Height});
       } catch (...) {
         Wh_Log(L"Tray tooltip bounds: %08X", winrt::to_hresult());
       }
@@ -219,8 +302,10 @@ class SplitTray {
     button.Content(glyph);
     auto token = button.Click([part, weak = std::weak_ptr(strip_)](auto const &, auto const &) {
       try {
-        if (auto strip = weak.lock(); strip && !strip->SuppressClick())
-          ActivateTrayPart(part);
+        auto strip = weak.lock();
+        if (!strip || stopping || strip->SuppressClick())
+          return;
+        ClickTrayPart(strip->Taskbar(), part);
       } catch (...) {
         Wh_Log(L"Tray shortcut activation: %08X", winrt::to_hresult());
       }
@@ -230,7 +315,53 @@ class SplitTray {
   }
 
 public:
+  void PageChanged(HWND panel = nullptr, bool hidden = false) {
+    auto bar = strip_->Taskbar();
+    auto current = CurrentPanel(bar);
+    if (pendingQuick.taskbar == bar && pendingQuick.panel == panel && hidden) {
+      auto request = std::exchange(pendingQuick, PendingQuick{});
+      if (current.page == PanelPage::Closed && GetTickCount64() <= request.until &&
+          !(GetAsyncKeyState(VK_ESCAPE) & 0x8000))
+        ActivateTrayPart(TrayPart::Quick);
+    }
+    strip_->SetActive(ActiveButton(current.page));
+  }
   void ReloadOrder() { strip_->Reload(); }
+  TrayPart HitTest(POINT screen) const {
+    auto part = strip_->HitTest(screen);
+    RECT rect{};
+    if (part == TrayPart::None && ScreenBounds(rect, true) && PtInRect(&rect, screen))
+      return TrayPart::Notifications;
+    return part;
+  }
+  bool ScreenBounds(RECT &rect, bool notifications = false) const {
+    X::FrameworkElement grid{nullptr};
+    if (notifications)
+      grid = notificationButton_.get();
+    else
+      grid = strip_->Grid();
+    if (!grid || !grid.IsLoaded() || grid.Visibility() != X::Visibility::Visible)
+      return false;
+    auto root = grid.XamlRoot();
+    POINT origin{};
+    if (!root || !ClientToScreen(strip_->Taskbar(), &origin))
+      return false;
+    auto p = grid.TransformToVisual(nullptr).TransformPoint({0, 0});
+    auto scale = root.RasterizationScale();
+    rect = {origin.x + std::lround(p.X * scale), origin.y + std::lround(p.Y * scale),
+            origin.x + std::lround((p.X + grid.ActualWidth()) * scale),
+            origin.y + std::lround((p.Y + grid.ActualHeight()) * scale)};
+    return !IsRectEmpty(&rect);
+  }
+  void SetLanguageHover(TrayPart part) {
+    bool over = part == TrayPart::Notifications;
+    strip_->SetLanguageHover(over ? TrayPart::None : part);
+    if (over == notificationHover_)
+      return;
+    notificationHover_ = over;
+    if (auto button = notificationButton_.get(); button && button.IsLoaded() && button.IsEnabled())
+      X::VisualStateManager::GoToState(button, over ? L"PointerOver" : L"Normal", true);
+  }
   bool SuppressClick(X::FrameworkElement const &icon) const {
     if (strip_->SuppressClick())
       for (auto e = icon; e; e = Parent(e))
@@ -259,6 +390,12 @@ public:
     original_ = group;
     scale_ = group.XamlRoot().RasterizationScale();
     panel_ = panel;
+    // Both the clock and the bell are children of the same native OmniButton.
+    for (auto const &child : panel.Children())
+      if (auto control = child.try_as<C::Control>(); control && control.Name() == L"NotificationCenterButton") {
+        notificationButton_ = winrt::make_weak(control);
+        break;
+      }
     vertical_ = panel.Orientation() == C::Orientation::Vertical;
     if (auto stack = Named(panel, L"NotifyIconStack")) {
       auto width = vertical_ ? stack.ActualHeight() : stack.ActualWidth();
@@ -294,10 +431,16 @@ public:
     changes_.undo.push_back([items, token] { items.VectorChanged(token); });
     changes_.Save(group, X::UIElement::VisibilityProperty());
     group.Visibility(X::Visibility::Collapsed);
+    WatchLanguagePanel(taskbar, changes_);
+    PageChanged();
     return true;
   }
 
   ~SplitTray() {
+    if (notificationHover_)
+      try { SetLanguageHover(TrayPart::None); } catch (...) {}
+    if (pendingQuick.taskbar == strip_->Taskbar())
+      pendingQuick = {};
     changes_.Restore();
     try {
       uint32_t i = 0;

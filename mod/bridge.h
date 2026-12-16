@@ -1,6 +1,7 @@
 #pragma once
 #include "layout.h"
 #include "quick.h"
+#include "tray-order.h"
 // Public visual-tree discovery from ControlCenter.dll COM-interface hooks.
 // No XAML Diagnostics connection, TAP, or diagnostic instance handles.
 namespace native {
@@ -92,7 +93,11 @@ inline std::mutex runtimesMutex;
 inline std::map<DWORD, Runtime *> runtimes;
 struct Runtime {
   HWND window = nullptr, pulseWindow = nullptr;
-  HWND presentedSound = nullptr;
+  HWND presentedSound = nullptr, presentedPanel = nullptr;
+  HMONITOR presentedMonitor = nullptr;
+  tray::PanelPage presentedPage = tray::PanelPage::Closed;
+  winrt::weak_ref<X::FrameworkElement> identifiedPage;
+  tray::PanelPage identifiedKind = tray::PanelPage::Other;
   winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
   HWINEVENTHOOK showHook = nullptr, uncloakHook = nullptr, hideHook = nullptr, cloakHook = nullptr;
   X::DispatcherTimer timer{nullptr}, discoveryTimer{nullptr};
@@ -127,23 +132,84 @@ struct Runtime {
       RemovePropW(presentedSound, soundPageProperty);
     presentedSound = nullptr;
   }
-  void ReportSoundPresentation(DWORD shownAt = 0) {
+  // Notify only on a real visibility, page or monitor change. Explorer reads
+  // the latest state from the window even if several events arrived together.
+  void PublishPanel(HWND next, HMONITOR monitor, tray::PanelPage page, bool hidden = false) {
+    if (next == presentedPanel && monitor == presentedMonitor && page == presentedPage)
+      return;
+    auto old = presentedPanel;
+    auto oldMonitor = presentedMonitor;
+    if (next && !SetPropW(next, trayPageProperty, reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(page))))
+      return;
+    if (old && old != next)
+      RemovePropW(old, trayPageProperty);
+    presentedPanel = next;
+    presentedMonitor = monitor;
+    presentedPage = page;
+    if (!next)
+      identifiedPage = nullptr;
+    if (!trayPageMessage)
+      return;
+    for (auto type : {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"})
+      for (HWND bar = nullptr; (bar = FindWindowExW(nullptr, bar, type, nullptr));) {
+        auto target = MonitorFromWindow(bar, MONITOR_DEFAULTTONULL);
+        if (target && (target == monitor || target == oldMonitor))
+          PostMessageW(bar, trayPageMessage, reinterpret_cast<WPARAM>(next ? next : old), hidden);
+      }
+  }
+  void ClearPresentation(bool hidden = false) {
+    ClearSoundPresentation();
+    PublishPanel(nullptr, nullptr, tray::PanelPage::Closed, hidden);
+  }
+  X::FrameworkElement VisibleSubpage() const {
     auto frame = l2frame.get().try_as<C::ContentControl>();
     auto page = frame ? frame.Content().try_as<X::FrameworkElement>() : nullptr;
-    bool sound = page && page.IsLoaded() && page.XamlRoot() &&
-                 Class(page).find(L"ControlCenter.FullScreenPage") != std::wstring::npos &&
-                 (page.FindName(L"OutputGroupTitle") || Named(page, L"OutputGroupTitle"));
+    if (!page || !page.IsLoaded() || !page.XamlRoot())
+      return nullptr;
+    for (auto element = page; element; element = Parent(element))
+      if (element.Visibility() != X::Visibility::Visible ||
+          (element != page && element.Opacity() <= 0))
+        return nullptr;
+    return page;
+  }
+  tray::PanelPage IdentifyPage(X::FrameworkElement const &page, bool sound) {
+    using Page = tray::PanelPage;
+    if (!page)
+      return Page::Quick;
     if (sound)
-      for (auto element = page; element; element = Parent(element))
-        if (element.Visibility() != X::Visibility::Visible ||
-            (element != page && element.Opacity() <= 0)) {
-          sound = false;
-          break;
-        }
-    auto monitor = sound && window ? MonitorFromWindow(window, MONITOR_DEFAULTTONULL) : nullptr;
+      return Page::Sound;
+    if (identifiedPage.get() == page)
+      return identifiedKind;
+    // The title and list live inside the page template, outside its namescope.
+    // Avoid walking the device list on each layout update.
+    auto kind = Page::Other;
+    auto title = Named(page, L"PageTitle").try_as<C::TextBlock>();
+    if (title && (title.Text() == L"Bluetooth" || title.Text() == L"蓝牙"))
+      kind = Page::Bluetooth;
+    else if ((title && (title.Text() == L"Wi-Fi" || title.Text() == L"WLAN")) ||
+             Named(page, L"WiFiNetworkListGrid"))
+      kind = Page::Network;
+    if (kind != Page::Other || (title && !title.Text().empty())) {
+      identifiedPage = winrt::make_weak(page);
+      identifiedKind = kind;
+    }
+    return kind;
+  }
+  void ReportPresentation(DWORD shownAt = 0) {
+    auto page = VisibleSubpage();
+    bool sound = page && Class(page).find(L"ControlCenter.FullScreenPage") != std::wstring::npos &&
+                 (page.FindName(L"OutputGroupTitle") || Named(page, L"OutputGroupTitle"));
+    bool split = appliedSettings.separateTrayButtons;
+    auto monitor = (sound || split) && window ? MonitorFromWindow(window, MONITOR_DEFAULTTONULL) : nullptr;
     bool shown = monitor && !Hidden();
-    if (presentedSound && (!shown || presentedSound != window))
+    if (split && shown)
+      PublishPanel(window, monitor, IdentifyPage(page, sound));
+    else if (presentedPanel)
+      PublishPanel(nullptr, nullptr, tray::PanelPage::Closed, split && Hidden());
+    if (presentedSound && (!sound || !shown || presentedSound != window))
       ClearSoundPresentation();
+    if (!sound)
+      return;
     if (shown && (GetPropW(window, soundPageProperty) == monitor ||
                   SetPropW(window, soundPageProperty, monitor)))
       presentedSound = window;
@@ -187,8 +253,8 @@ struct Runtime {
       return 0;
     }
     if (message == WM_NCDESTROY) {
-      if (self->presentedSound == handle)
-        self->ClearSoundPresentation();
+      if (self->presentedSound == handle || self->presentedPanel == handle)
+        self->ClearPresentation();
       if (self->pulseWindow == handle) {
         if (self->volumePulse)
           self->volumePulse->active = false;
@@ -245,11 +311,12 @@ struct Runtime {
     runtimes[thread] = this;
   }
   void OnFrameContent(X::DependencyObject const &sender) {
+    identifiedPage = nullptr;
     auto frame = sender.try_as<C::ContentControl>();
     if (!frame)
       return;
     auto page = frame.Content().try_as<X::FrameworkElement>();
-    ReportSoundPresentation();
+    ReportPresentation();
     if (!page || Class(page).find(L"ControlCenter.FullScreenPage") == std::wstring::npos)
       return;
     WatchPage(page);
@@ -275,7 +342,7 @@ struct Runtime {
         X::UIElement::VisibilityProperty(),
         [this](X::DependencyObject const &, X::DependencyProperty const &) {
           try {
-            ReportSoundPresentation();
+            ReportPresentation();
           } catch (...) {
             Wh_Log(L"Sound page visibility: %08X", winrt::to_hresult());
           }
@@ -283,7 +350,7 @@ struct Runtime {
     OnFrameContent(frame);
   }
   void UnwatchFrame() {
-    ClearSoundPresentation();
+    ClearPresentation();
     if (auto frame = l2frame.get())
       for (auto const &[property, token] :
            {std::pair{C::ContentControl::ContentProperty(), frameToken},
@@ -336,7 +403,7 @@ struct Runtime {
         // Content, visibility and show events also report presentation. Don't
         // enumerate taskbars on every layout pass of an already visible page.
         if (opening || !presentedSound)
-          ReportSoundPresentation();
+          ReportPresentation();
         PreparePage(page);
       }
     } catch (...) {
@@ -630,7 +697,7 @@ struct Runtime {
     busy = true;
     try {
       EnsureVolumePulse();
-      ReportSoundPresentation();
+      ReportPresentation();
       RetireQuick();
       ApplySettings();
       for (auto &watch : pageWatches)
@@ -743,14 +810,14 @@ inline void CALLBACK PanelVisibilityChanged(HWINEVENTHOOK, DWORD event, HWND han
     if (runtime->window == handle && !runtime->busy && !runtime->discovering)
       for (auto const &quick : runtime->quickPages)
         quick->Hidden();
-    if (runtime->presentedSound == handle)
-      runtime->ClearSoundPresentation();
+    if (runtime->presentedSound == handle || runtime->presentedPanel == handle)
+      runtime->ClearPresentation(true);
     return;
   }
   // This is only the visibility handle. EnsureVolumePulse owns pulseWindow.
   runtime->window = handle;
   try {
-    runtime->ReportSoundPresentation(shownAt);
+    runtime->ReportPresentation(shownAt);
   } catch (...) {
     Wh_Log(L"Sound page presentation: %08X", winrt::to_hresult());
   }

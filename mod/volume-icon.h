@@ -230,6 +230,14 @@ public:
     } catch (...) {
     }
   }
+  // Loading a cached QS view can reset the player to frame zero (Mute)
+  // without changing AnimatedIcon.State. Re-seek only on presentation.
+  void RestoreFrame() {
+    if (!icon_ || state_.empty() || loading_ || reapplying_)
+      return;
+    SetOn(icon_, L"");
+    SetOn(icon_, state_);
+  }
   // A fresh icon showing the current state, without a transition.
   void Redraw() {
     if (state_.empty() || !host_ || !host_.IsLoaded())

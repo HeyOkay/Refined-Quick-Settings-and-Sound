@@ -14,7 +14,7 @@
 // @include explorer.exe
 // @include ShellHost.exe
 // @architecture x86-64
-// @compilerOptions -DWIN32_LEAN_AND_MEAN -lcomctl32 -lole32 -loleaut32 -lruntimeobject -liphlpapi -lshlwapi -lshell32 -lpowrprof -luuid
+// @compilerOptions -DWIN32_LEAN_AND_MEAN -lcomctl32 -lgdi32 -lole32 -loleaut32 -lruntimeobject -liphlpapi -lshlwapi -lshell32 -lpowrprof -luuid
 // @license GPL-3.0-only
 // ==/WindhawkMod==
 // Build: 196
@@ -41,7 +41,7 @@ is restored when the mod is unloaded.
 
 **Quick Settings**
 
-- Choose up to five **Additional shortcuts** to the right of **Settings**, including Notifications, Graphics, Advanced network settings, Power and Windows Update. Empty slots and duplicate shortcuts are skipped. The Display shortcut is also skipped when the brightness row already has a Display button.
+- Choose up to four **Additional shortcuts** to the right of **Settings**. Empty slots and duplicates are skipped. **Display settings** appears here automatically when the brightness row has no Display button.
 - **Display brightness** uses the Windows slider in the default **Auto** mode and falls back to DDC/CI on compatible monitors with DDC/CI enabled. **Disable** hides the brightness row.
 - The mod places Night light and Display settings beside the brightness slider. If the native slider cannot be moved, Windows keeps its original row. Night light uses the native quick action when available and opens Night light settings otherwise.
 - On devices with a battery, the battery button moves into the **Settings** row.
@@ -446,7 +446,7 @@ in this source file.
     - default: 默认
     - pills: 胶囊形
   - additionalShortcuts:
-    - shortcut1: display
+    - shortcut2: none
       $name: "Shortcut 1"
       $name:ru-RU: "Переход 1"
       $name:es-ES: "Acceso directo 1"
@@ -455,7 +455,6 @@ in this source file.
       $name:zh-CN: "快捷方式 1"
       $options:
       - none: "None"
-      - display: "Display settings"
       - graphics: "Graphics"
       - notifications: "Notifications"
       - power: "Power"
@@ -466,7 +465,6 @@ in this source file.
       - update: "Windows Update"
       $options:ru-RU:
       - none: "Нет"
-      - display: "Параметры дисплея"
       - graphics: "Графика"
       - notifications: "Уведомления"
       - power: "Питание"
@@ -477,7 +475,6 @@ in this source file.
       - update: "Центр обновления"
       $options:es-ES:
       - none: "Ninguno"
-      - display: "Configuración de pantalla"
       - graphics: "Gráficos"
       - notifications: "Notificaciones"
       - power: "Energía"
@@ -488,7 +485,6 @@ in this source file.
       - update: "Windows Update"
       $options:de-DE:
       - none: "Keine"
-      - display: "Anzeigeeinstellungen"
       - graphics: "Grafik"
       - notifications: "Benachrichtigungen"
       - power: "Strom"
@@ -499,7 +495,6 @@ in this source file.
       - update: "Windows Update"
       $options:pt-BR:
       - none: "Nenhum"
-      - display: "Configurações de exibição"
       - graphics: "Elementos gráficos"
       - notifications: "Notificações"
       - power: "Energia"
@@ -510,80 +505,6 @@ in this source file.
       - update: "Windows Update"
       $options:zh-CN:
       - none: "无"
-      - display: "显示设置"
-      - graphics: "图形"
-      - notifications: "通知"
-      - power: "电源"
-      - bluetooth: "蓝牙和设备"
-      - network: "网络和 Internet"
-      - networkSettings: "高级网络设置"
-      - apps: "已安装的应用"
-      - update: "Windows 更新"
-    - shortcut2: none
-      $name: "Shortcut 2"
-      $name:ru-RU: "Переход 2"
-      $name:es-ES: "Acceso directo 2"
-      $name:de-DE: "Verknüpfung 2"
-      $name:pt-BR: "Atalho 2"
-      $name:zh-CN: "快捷方式 2"
-      $options:
-      - none: "None"
-      - display: "Display settings"
-      - graphics: "Graphics"
-      - notifications: "Notifications"
-      - power: "Power"
-      - bluetooth: "Bluetooth & devices"
-      - network: "Network & internet"
-      - networkSettings: "Advanced network settings"
-      - apps: "Installed apps"
-      - update: "Windows Update"
-      $options:ru-RU:
-      - none: "Нет"
-      - display: "Параметры дисплея"
-      - graphics: "Графика"
-      - notifications: "Уведомления"
-      - power: "Питание"
-      - bluetooth: "Bluetooth и устройства"
-      - network: "Сеть и Интернет"
-      - networkSettings: "Сетевые параметры"
-      - apps: "Установленные приложения"
-      - update: "Центр обновления"
-      $options:es-ES:
-      - none: "Ninguno"
-      - display: "Configuración de pantalla"
-      - graphics: "Gráficos"
-      - notifications: "Notificaciones"
-      - power: "Energía"
-      - bluetooth: "Bluetooth y dispositivos"
-      - network: "Red e Internet"
-      - networkSettings: "Configuración de red avanzada"
-      - apps: "Aplicaciones instaladas"
-      - update: "Windows Update"
-      $options:de-DE:
-      - none: "Keine"
-      - display: "Anzeigeeinstellungen"
-      - graphics: "Grafik"
-      - notifications: "Benachrichtigungen"
-      - power: "Strom"
-      - bluetooth: "Bluetooth und Geräte"
-      - network: "Netzwerk und Internet"
-      - networkSettings: "Erweiterte Netzwerkeinstellungen"
-      - apps: "Installierte Apps"
-      - update: "Windows Update"
-      $options:pt-BR:
-      - none: "Nenhum"
-      - display: "Configurações de exibição"
-      - graphics: "Elementos gráficos"
-      - notifications: "Notificações"
-      - power: "Energia"
-      - bluetooth: "Bluetooth e dispositivos"
-      - network: "Rede e Internet"
-      - networkSettings: "Configurações avançadas de rede"
-      - apps: "Aplicativos instalados"
-      - update: "Windows Update"
-      $options:zh-CN:
-      - none: "无"
-      - display: "显示设置"
       - graphics: "图形"
       - notifications: "通知"
       - power: "电源"
@@ -593,15 +514,14 @@ in this source file.
       - apps: "已安装的应用"
       - update: "Windows 更新"
     - shortcut3: none
-      $name: "Shortcut 3"
-      $name:ru-RU: "Переход 3"
-      $name:es-ES: "Acceso directo 3"
-      $name:de-DE: "Verknüpfung 3"
-      $name:pt-BR: "Atalho 3"
-      $name:zh-CN: "快捷方式 3"
+      $name: "Shortcut 2"
+      $name:ru-RU: "Переход 2"
+      $name:es-ES: "Acceso directo 2"
+      $name:de-DE: "Verknüpfung 2"
+      $name:pt-BR: "Atalho 2"
+      $name:zh-CN: "快捷方式 2"
       $options:
       - none: "None"
-      - display: "Display settings"
       - graphics: "Graphics"
       - notifications: "Notifications"
       - power: "Power"
@@ -612,7 +532,6 @@ in this source file.
       - update: "Windows Update"
       $options:ru-RU:
       - none: "Нет"
-      - display: "Параметры дисплея"
       - graphics: "Графика"
       - notifications: "Уведомления"
       - power: "Питание"
@@ -623,7 +542,6 @@ in this source file.
       - update: "Центр обновления"
       $options:es-ES:
       - none: "Ninguno"
-      - display: "Configuración de pantalla"
       - graphics: "Gráficos"
       - notifications: "Notificaciones"
       - power: "Energía"
@@ -634,7 +552,6 @@ in this source file.
       - update: "Windows Update"
       $options:de-DE:
       - none: "Keine"
-      - display: "Anzeigeeinstellungen"
       - graphics: "Grafik"
       - notifications: "Benachrichtigungen"
       - power: "Strom"
@@ -645,7 +562,6 @@ in this source file.
       - update: "Windows Update"
       $options:pt-BR:
       - none: "Nenhum"
-      - display: "Configurações de exibição"
       - graphics: "Elementos gráficos"
       - notifications: "Notificações"
       - power: "Energia"
@@ -656,7 +572,6 @@ in this source file.
       - update: "Windows Update"
       $options:zh-CN:
       - none: "无"
-      - display: "显示设置"
       - graphics: "图形"
       - notifications: "通知"
       - power: "电源"
@@ -666,15 +581,14 @@ in this source file.
       - apps: "已安装的应用"
       - update: "Windows 更新"
     - shortcut4: none
-      $name: "Shortcut 4"
-      $name:ru-RU: "Переход 4"
-      $name:es-ES: "Acceso directo 4"
-      $name:de-DE: "Verknüpfung 4"
-      $name:pt-BR: "Atalho 4"
-      $name:zh-CN: "快捷方式 4"
+      $name: "Shortcut 3"
+      $name:ru-RU: "Переход 3"
+      $name:es-ES: "Acceso directo 3"
+      $name:de-DE: "Verknüpfung 3"
+      $name:pt-BR: "Atalho 3"
+      $name:zh-CN: "快捷方式 3"
       $options:
       - none: "None"
-      - display: "Display settings"
       - graphics: "Graphics"
       - notifications: "Notifications"
       - power: "Power"
@@ -685,7 +599,6 @@ in this source file.
       - update: "Windows Update"
       $options:ru-RU:
       - none: "Нет"
-      - display: "Параметры дисплея"
       - graphics: "Графика"
       - notifications: "Уведомления"
       - power: "Питание"
@@ -696,7 +609,6 @@ in this source file.
       - update: "Центр обновления"
       $options:es-ES:
       - none: "Ninguno"
-      - display: "Configuración de pantalla"
       - graphics: "Gráficos"
       - notifications: "Notificaciones"
       - power: "Energía"
@@ -707,7 +619,6 @@ in this source file.
       - update: "Windows Update"
       $options:de-DE:
       - none: "Keine"
-      - display: "Anzeigeeinstellungen"
       - graphics: "Grafik"
       - notifications: "Benachrichtigungen"
       - power: "Strom"
@@ -718,7 +629,6 @@ in this source file.
       - update: "Windows Update"
       $options:pt-BR:
       - none: "Nenhum"
-      - display: "Configurações de exibição"
       - graphics: "Elementos gráficos"
       - notifications: "Notificações"
       - power: "Energia"
@@ -729,7 +639,6 @@ in this source file.
       - update: "Windows Update"
       $options:zh-CN:
       - none: "无"
-      - display: "显示设置"
       - graphics: "图形"
       - notifications: "通知"
       - power: "电源"
@@ -739,15 +648,14 @@ in this source file.
       - apps: "已安装的应用"
       - update: "Windows 更新"
     - shortcut5: none
-      $name: "Shortcut 5"
-      $name:ru-RU: "Переход 5"
-      $name:es-ES: "Acceso directo 5"
-      $name:de-DE: "Verknüpfung 5"
-      $name:pt-BR: "Atalho 5"
-      $name:zh-CN: "快捷方式 5"
+      $name: "Shortcut 4"
+      $name:ru-RU: "Переход 4"
+      $name:es-ES: "Acceso directo 4"
+      $name:de-DE: "Verknüpfung 4"
+      $name:pt-BR: "Atalho 4"
+      $name:zh-CN: "快捷方式 4"
       $options:
       - none: "None"
-      - display: "Display settings"
       - graphics: "Graphics"
       - notifications: "Notifications"
       - power: "Power"
@@ -758,7 +666,6 @@ in this source file.
       - update: "Windows Update"
       $options:ru-RU:
       - none: "Нет"
-      - display: "Параметры дисплея"
       - graphics: "Графика"
       - notifications: "Уведомления"
       - power: "Питание"
@@ -769,7 +676,6 @@ in this source file.
       - update: "Центр обновления"
       $options:es-ES:
       - none: "Ninguno"
-      - display: "Configuración de pantalla"
       - graphics: "Gráficos"
       - notifications: "Notificaciones"
       - power: "Energía"
@@ -780,7 +686,6 @@ in this source file.
       - update: "Windows Update"
       $options:de-DE:
       - none: "Keine"
-      - display: "Anzeigeeinstellungen"
       - graphics: "Grafik"
       - notifications: "Benachrichtigungen"
       - power: "Strom"
@@ -791,7 +696,6 @@ in this source file.
       - update: "Windows Update"
       $options:pt-BR:
       - none: "Nenhum"
-      - display: "Configurações de exibição"
       - graphics: "Elementos gráficos"
       - notifications: "Notificações"
       - power: "Energia"
@@ -802,7 +706,6 @@ in this source file.
       - update: "Windows Update"
       $options:zh-CN:
       - none: "无"
-      - display: "显示设置"
       - graphics: "图形"
       - notifications: "通知"
       - power: "电源"
