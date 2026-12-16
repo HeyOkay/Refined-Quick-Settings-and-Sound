@@ -4,8 +4,10 @@
 
 namespace native::tray {
 inline bool OpenNativeSound();
+inline bool IsControlCenterWindow(HWND window);
 inline UINT languageClickMessage = RegisterWindowMessageW(L"Windhawk.Refined.LanguageClick.1");
 inline UINT languageHoverMessage = RegisterWindowMessageW(L"Windhawk.Refined.LanguageHover.1");
+inline UINT languageDismissMessage = RegisterWindowMessageW(L"Shell_InputSwitch_Dismiss");
 
 // The input switcher doesn't take focus from Control Center. Its full-screen
 // dismiss surface also consumes the first press outside the language list.
@@ -15,6 +17,7 @@ inline constexpr PCWSTR languageOverlayClass = L"Shell_InputSwitchDismissOverlay
 inline std::atomic<HWND> languageOverlay{nullptr};
 struct LanguageClick {
   HWND taskbar = nullptr;
+  HWND overlay = nullptr;
   POINT point{};
   ULONGLONG time = 0;
   UINT_PTR id = 0;
@@ -77,6 +80,42 @@ inline void HandleLanguageHover(HWND bar) {
   it->second->SetLanguageHover(part);
 }
 
+inline void ActivateFromLanguage(HWND taskbar, SplitTray &tray, TrayPart part) {
+  if (part == TrayPart::None)
+    return;
+  CancelSoundTap();
+  if (part == TrayPart::Overflow) {
+    pendingQuick = {};
+    tray.OpenOverflow();
+    return;
+  }
+  if (part == TrayPart::Notifications) {
+    pendingQuick = {};
+    LaunchTrayUri(L"ms-actioncenter:");
+    return;
+  }
+  if (part == TrayPart::Sound && !SettingsSnapshot().quickSoundAccess)
+    part = TrayPart::Quick;
+  if (!ClickTrayPart(taskbar, part) && part == TrayPart::Sound && !OpenNativeSound())
+    ActivateTrayPart(TrayPart::Quick);
+}
+
+// InputSwitch normally dismisses on button-up. Ask its own worker to start
+// closing now, without sending a key or a second tap to the taskbar.
+inline void DismissLanguageOnPress(HWND overlay) {
+  if (!languageDismissMessage || !IsWindowVisible(overlay))
+    return;
+  for (HWND worker = nullptr;
+       (worker = FindWindowExW(HWND_MESSAGE, worker, L"Input Switch Message Worker Window", nullptr));) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(worker, &pid);
+    if (pid == GetCurrentProcessId()) {
+      PostMessageW(worker, languageDismissMessage, 0, 0);
+      return;
+    }
+  }
+}
+
 inline void HandleLanguageClick(HWND taskbar, UINT_PTR id) {
   LanguageClick click;
   {
@@ -93,21 +132,15 @@ inline void HandleLanguageClick(HWND taskbar, UINT_PTR id) {
   auto part = it->second->HitTest(click.point);
   if (part == TrayPart::None)
     return;
-  CancelSoundTap();
-  if (part == TrayPart::Overflow) {
+  if (part != TrayPart::Notifications &&
+      GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0) {
+    CancelSoundTap();
     pendingQuick = {};
-    it->second->OpenOverflow();
+    it->second->HoldLanguagePress(part, click.overlay);
+    DismissLanguageOnPress(click.overlay);
     return;
   }
-  if (part == TrayPart::Notifications) {
-    pendingQuick = {};
-    LaunchTrayUri(L"ms-actioncenter:");
-    return;
-  }
-  if (part == TrayPart::Sound && !SettingsSnapshot().quickSoundAccess)
-    part = TrayPart::Quick;
-  if (!ClickTrayPart(taskbar, part) && part == TrayPart::Sound && !OpenNativeSound())
-    ActivateTrayPart(TrayPart::Quick);
+  ActivateFromLanguage(taskbar, *it->second, part);
 }
 
 inline LRESULT CALLBACK LanguageOverlayProc(HWND window, UINT msg, WPARAM w, LPARAM l, DWORD_PTR) {
@@ -146,7 +179,7 @@ inline LRESULT CALLBACK LanguageOverlayProc(HWND window, UINT msg, WPARAM w, LPA
             !PtInRect(&rect, point))
           continue;
         std::lock_guard lock(languageMutex);
-        languageClick = {bar, point, GetTickCount64(), ++languageSequence};
+        languageClick = {bar, window, point, GetTickCount64(), ++languageSequence};
         if (!PostMessageW(bar, languageClickMessage, languageClick.id, 0))
           languageClick = {};
         return result;
@@ -340,7 +373,47 @@ inline bool BeginLanguageTap(HWND bar, void *self, X::FrameworkElement const &ic
   return false;
 }
 
-inline void WatchLanguagePanel(HWND taskbar, Journal &changes) {
+inline bool IsLanguageIcon(X::FrameworkElement const &icon) {
+  return !!Find(icon, [](auto const &child) {
+    return Class(child) == L"SystemTray.LanguageTextIconContent";
+  });
+}
+
+inline void WatchLanguagePanel(HWND taskbar, C::StackPanel const &panel, Journal &changes) {
+  // The language button doesn't take focus on press. Give focus to the
+  // taskbar now, so Control Center hides while the mouse is still down.
+  // The shell retains its own tap and opens InputSwitch on release.
+  auto pressed = winrt::box_value(X::Input::PointerEventHandler(
+      [taskbar](auto const &, X::Input::PointerRoutedEventArgs const &args) {
+        try {
+          if (stopping || updatingButtons ||
+              args.Pointer().PointerDeviceType() != winrt::Windows::Devices::Input::PointerDeviceType::Mouse ||
+              args.GetCurrentPoint(nullptr).Properties().PointerUpdateKind() !=
+                  winrt::Windows::UI::Input::PointerUpdateKind::LeftButtonPressed)
+            return;
+          auto foreground = GetForegroundWindow();
+          // On the first open after enabling the mod the shell window can
+          // already be visible before the page has published its identity.
+          if (!foreground || !IsControlCenterWindow(foreground) ||
+              MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) !=
+                  MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL))
+            return;
+          for (auto node = args.OriginalSource().try_as<X::FrameworkElement>(); node; node = Parent(node)) {
+            if (Class(node) == L"SystemTray.IconView") {
+              if (IsLanguageIcon(node)) {
+                pendingQuick = {};
+                SetForegroundWindow(taskbar);
+              }
+              break;
+            }
+          }
+        } catch (...) {
+          Wh_Log(L"Input switcher press: %08X", winrt::to_hresult());
+        }
+      }));
+  auto event = X::UIElement::PointerPressedEvent();
+  changes.undo.push_back([panel, event, pressed] { panel.RemoveHandler(event, pressed); });
+  panel.AddHandler(event, pressed, true);
   if (languageHoverMessage) {
     changes.undo.push_back([taskbar] {
       std::lock_guard lock(languageMutex);

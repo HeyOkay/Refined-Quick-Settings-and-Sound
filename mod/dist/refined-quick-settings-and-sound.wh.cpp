@@ -10234,6 +10234,22 @@ inline PanelAction ActionFor(TrayPart part, PanelPage page) {
   return PanelAction::Open;
 }
 
+// Closing an L2 flyout can briefly expose Quick Settings. Only the page
+// selected when the press began can turn that press into a dismissal.
+struct TrayPress {
+  PanelPage dismiss = PanelPage::Closed;
+  bool dismissed = false;
+
+  void Begin(TrayPart button, PanelPage page) {
+    dismiss = ActionFor(button, page) == PanelAction::Dismiss ? page : PanelPage::Closed;
+    dismissed = false;
+  }
+  void Changed(PanelPage page) {
+    if (dismiss != PanelPage::Closed && page != dismiss)
+      dismissed = true;
+  }
+};
+
 using ButtonOrder = std::array<TrayPart, 5>;
 inline constexpr ButtonOrder defaultOrder{TrayPart::Bluetooth, TrayPart::Network, TrayPart::Sound,
                                          TrayPart::Battery, TrayPart::Quick};
@@ -11881,10 +11897,10 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   uint32_t pointer_ = 0;
   ULONGLONG suppressUntil_ = 0;
   ULONGLONG releasedAt_ = 0;
-  bool dismissedOnPress_ = false;
+  TrayPress press_;
   winrt::event_token frame_{};
   Journal handlers_;
-  TrayPart active_ = TrayPart::None;
+  PanelPage page_ = PanelPage::Closed;
   TrayPart languageHover_ = TrayPart::None;
   Journal stateHandlers_;
 
@@ -11895,7 +11911,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (!state || stopping)
       return;
     auto name = state.Name();
-    bool active = active_ == part;
+    bool active = ActiveButton(page_) == part;
     PCWSTR target = nullptr;
     if (name == L"Normal" || name == L"Checked") {
       bool over = !drag_.active && button.IsEnabled() && TrayPointerOver(taskbar_, button);
@@ -11978,7 +11994,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (drag_.active)
       suppressUntil_ = GetTickCount64() + 250;
     drag_ = {};
-    dismissedOnPress_ = false;
+    press_ = {};
     lifted_ = TrayPart::None;
     StopFrames();
     for (auto &cell : cells_)
@@ -12019,7 +12035,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
 
   void Finish(bool drop) {
     auto drag = std::exchange(drag_, {});
-    if (std::exchange(dismissedOnPress_, false) && drop)
+    if (std::exchange(press_, {}).dismissed && drop)
       suppressUntil_ = GetTickCount64() + 250;
     if (drag.active) {
       suppressUntil_ = GetTickCount64() + 250;
@@ -12063,7 +12079,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   }
 
   void Start(int slot, double axis, uint32_t pointer) {
-    dismissedOnPress_ = false;
+    press_.Begin(cells_[slot].part, page_);
     drag_ = {slot, slot, axis};
     pointer_ = pointer;
     releasedAt_ = 0;
@@ -12143,14 +12159,18 @@ public:
     }
     return TrayPart::None;
   }
-  void SetActive(TrayPart part) {
-    if (active_ == part)
+  C::Control ControlFor(TrayPart part) const {
+    for (auto const &cell : cells_)
+      if (cell.part == part)
+        return cell.button;
+    return nullptr;
+  }
+  void SetActive(PanelPage page) {
+    if (page_ == page)
       return;
-    auto old = std::exchange(active_, part);
-    // A held press can dismiss the flyout on focus loss before Click/Tapped.
-    // Don't reopen it on release.
-    if (drag_.source >= 0 && !drag_.active && cells_[drag_.source].part == old)
-      dismissedOnPress_ = true;
+    auto old = ActiveButton(std::exchange(page_, page));
+    auto part = ActiveButton(page);
+    press_.Changed(page);
     for (auto const &cell : cells_)
       if (cell.states && (cell.part == old || cell.part == part))
         SyncState(cell.part, cell.button, cell.states);
@@ -12165,13 +12185,13 @@ public:
       if ((cell.part != old && cell.part != part) || !cell.states || !cell.button.IsEnabled())
         continue;
       bool over = cell.part == part;
-      auto target = cell.part == active_ ? (over ? L"CheckedPointerOver" : L"Checked")
+      auto target = cell.part == ActiveButton(page_) ? (over ? L"CheckedPointerOver" : L"Checked")
                                          : (over ? L"PointerOver" : L"Normal");
       X::VisualStateManager::GoToState(cell.button, target, true);
     }
   }
   bool SuppressClick() const {
-    return drag_.active || dismissedOnPress_ || GetTickCount64() < suppressUntil_;
+    return drag_.active || press_.dismissed || GetTickCount64() < suppressUntil_;
   }
   C::Grid Grid() const { return grid_; }
 
@@ -12239,7 +12259,7 @@ public:
 
 namespace native::tray {
 inline void ReleaseSplitIcons(X::FrameworkElement const &button);
-inline void WatchLanguagePanel(HWND taskbar, Journal &changes);
+inline void WatchLanguagePanel(HWND taskbar, C::StackPanel const &panel, Journal &changes);
 
 inline TrayPart TrayPartOf(X::FrameworkElement const &icon) {
   for (auto node = icon; node; node = Parent(node)) {
@@ -12437,6 +12457,28 @@ class SplitTray {
   double scale_ = 1.;
   winrt::weak_ref<C::Control> notificationButton_, overflowButton_;
   TrayPart nativeHover_ = TrayPart::None;
+  Journal overflowHandlers_;
+  winrt::weak_ref<X::FrameworkElement> overflowRoot_;
+  struct HeldButton {
+    HWND bar;
+    HWND overlay;
+    UINT_PTR timer;
+    TrayPart part;
+    C::Control button;
+    Journal visual;
+
+    ~HeldButton() {
+      if (timer)
+        KillTimer(bar, timer);
+      visual.Restore();
+      try {
+        if (button && button.IsLoaded() && button.IsEnabled())
+          X::VisualStateManager::GoToState(button, TrayPointerOver(bar, button) ? L"PointerOver" : L"Normal", true);
+      } catch (...) {
+      }
+    }
+  };
+  std::unique_ptr<HeldButton> held_;
   std::shared_ptr<bool> changed_ = std::make_shared<bool>(false);
 
   C::ItemsControl Button(TrayPart part, PCWSTR name) {
@@ -12578,7 +12620,7 @@ public:
           !(GetAsyncKeyState(VK_ESCAPE) & 0x8000))
         ActivateTrayPart(TrayPart::Quick);
     }
-    strip_->SetActive(ActiveButton(current.page));
+    strip_->SetActive(current.page);
   }
   void ReloadOrder() { strip_->Reload(); }
   // Explorer can rebuild the icon stack independently of the split buttons.
@@ -12586,6 +12628,48 @@ public:
   static auto OverflowAction(C::Control const &button) {
     auto peer = X::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
     return peer.try_as<X::Automation::Provider::IInvokeProvider>();
+  }
+  static bool OverflowVisible(HWND bar) {
+    for (HWND window = nullptr;
+         (window = FindWindowExW(nullptr, window, L"TopLevelWindowForOverflowXamlIsland", nullptr));) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(window, &pid);
+      if (pid == GetCurrentProcessId() && WindowShown(window) &&
+          MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == MonitorFromWindow(bar, MONITOR_DEFAULTTONULL))
+        return true;
+    }
+    return false;
+  }
+  // The chevron normally handles Tapped on the control. Observe its template
+  // child before the event bubbles up, without replacing the shell's action.
+  void WatchOverflow(C::Control const &button) {
+    auto root = Named(button, L"ContainerGrid");
+    if (!root || root == overflowRoot_.get())
+      return;
+    overflowHandlers_.Restore();
+    auto bar = strip_->Taskbar();
+    auto wasOpen = std::make_shared<bool>(false);
+    auto down = root.PointerPressed([bar, wasOpen](auto const &, X::Input::PointerRoutedEventArgs const &args) {
+      try {
+        *wasOpen = args.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Mouse &&
+                   args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed() && OverflowVisible(bar);
+      } catch (...) {
+        *wasOpen = false;
+      }
+    });
+    overflowHandlers_.undo.push_back([root, down] { root.PointerPressed(down); });
+    auto tap = root.Tapped([bar, wasOpen](auto const &, X::Input::TappedRoutedEventArgs const &args) {
+      try {
+        if (std::exchange(*wasOpen, false) && !stopping &&
+            args.PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Mouse &&
+            !OverflowVisible(bar))
+          args.Handled(true);
+      } catch (...) {
+        Wh_Log(L"Tray overflow tap: %08X", winrt::to_hresult());
+      }
+    });
+    overflowHandlers_.undo.push_back([root, tap] { root.Tapped(tap); });
+    overflowRoot_ = winrt::make_weak(root);
   }
   void PrepareOverflow() {
     overflowButton_ = nullptr;
@@ -12598,27 +12682,57 @@ public:
       });
       if (auto button = element.try_as<C::Control>();
           button && button.IsLoaded() && button.IsEnabled() && button.IsHitTestVisible() &&
-          OverflowAction(button))
+          OverflowAction(button)) {
         overflowButton_ = winrt::make_weak(button);
+        WatchOverflow(button);
+      }
     } catch (...) {
       // Leave native input untouched on taskbars without this provider.
     }
   }
   void OpenOverflow() const {
     auto button = overflowButton_.get();
-    if (!button || !button.IsLoaded() || !button.IsEnabled())
+    if (!button || !button.IsLoaded() || !button.IsEnabled() || OverflowVisible(strip_->Taskbar()))
       return;
-    for (HWND window = nullptr;
-         (window = FindWindowExW(nullptr, window, L"TopLevelWindowForOverflowXamlIsland", nullptr));) {
-      DWORD pid = 0;
-      GetWindowThreadProcessId(window, &pid);
-      if (pid == GetCurrentProcessId() && WindowShown(window) &&
-          MonitorFromWindow(window, MONITOR_DEFAULTTONULL) ==
-              MonitorFromWindow(strip_->Taskbar(), MONITOR_DEFAULTTONULL))
-        return;
-    }
     if (auto action = OverflowAction(button))
       action.Invoke();
+  }
+  // The input switcher's dismiss surface consumed the original press.
+  // Keep the button pressed until release even as that surface closes.
+  void HoldLanguagePress(TrayPart part, HWND overlay) {
+    held_.reset();
+    auto button = part == TrayPart::Overflow ? overflowButton_.get() : strip_->ControlFor(part);
+    if (!button || !button.IsEnabled() || !button.IsLoaded())
+      return;
+    auto bar = strip_->Taskbar();
+    auto held = std::unique_ptr<HeldButton>(new HeldButton{bar, overlay, 0, part, button, {}});
+    auto id = SoundRequestToken(GetTickCount64(), ++nextSoundTap);
+    if (!(held->timer = SetTimer(bar, id, 15, nullptr)))
+      return;
+    if (part == TrayPart::Bluetooth || part == TrayPart::Quick)
+      if (auto content = Named(button, L"ContentPresenter")) {
+        held->visual.Save(content, X::UIElement::OpacityProperty());
+        content.Opacity(.81);
+      }
+    X::VisualStateManager::GoToState(button, L"Pressed", true);
+    held_ = std::move(held);
+  }
+  bool Holding(UINT_PTR id) const { return held_ && held_->timer == id; }
+  TrayPart PollLanguagePress() {
+    auto held = std::move(held_);
+    POINT pt{};
+    if (stopping || !held || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
+        !held->button.IsLoaded() || !held->button.IsEnabled() || !GetCursorPos(&pt) ||
+        HitTest(pt) != held->part)
+      return TrayPart::None;
+    if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0) {
+      held_ = std::move(held);
+      return TrayPart::None;
+    }
+    // The original dismiss surface can stay on top until the release is
+    // processed. Never activate through a different window.
+    auto target = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+    return target == held->bar || target == held->overlay ? held->part : TrayPart::None;
   }
   TrayPart HitTest(POINT screen) const {
     auto part = strip_->HitTest(screen);
@@ -12743,6 +12857,7 @@ public:
              Icon(L"quick-settings", models.glyph, 1.5), models.tooltip);
     strip_->Attach(taskbar, vertical_);
     panel.Children().InsertAt(index, strip_->Grid());
+    PrepareOverflow();
     auto items = group.Items();
     auto token = items.VectorChanged([taskbar, changed = changed_](auto const &, auto const &) {
       if (!stopping && !*changed)
@@ -12751,12 +12866,14 @@ public:
     changes_.undo.push_back([items, token] { items.VectorChanged(token); });
     changes_.Save(group, X::UIElement::VisibilityProperty());
     group.Visibility(X::Visibility::Collapsed);
-    WatchLanguagePanel(taskbar, changes_);
+    WatchLanguagePanel(taskbar, panel, changes_);
     PageChanged();
     return true;
   }
 
   ~SplitTray() {
+    held_.reset();
+    overflowHandlers_.Restore();
     if (nativeHover_ != TrayPart::None)
       try { SetLanguageHover(TrayPart::None); } catch (...) {}
     if (pendingQuick.taskbar == strip_->Taskbar())
@@ -12819,8 +12936,10 @@ inline void SyncButtons(HWND taskbar, bool enabled) noexcept {
 
 namespace native::tray {
 inline bool OpenNativeSound();
+inline bool IsControlCenterWindow(HWND window);
 inline UINT languageClickMessage = RegisterWindowMessageW(L"Windhawk.Refined.LanguageClick.1");
 inline UINT languageHoverMessage = RegisterWindowMessageW(L"Windhawk.Refined.LanguageHover.1");
+inline UINT languageDismissMessage = RegisterWindowMessageW(L"Shell_InputSwitch_Dismiss");
 
 // The input switcher doesn't take focus from Control Center. Its full-screen
 // dismiss surface also consumes the first press outside the language list.
@@ -12830,6 +12949,7 @@ inline constexpr PCWSTR languageOverlayClass = L"Shell_InputSwitchDismissOverlay
 inline std::atomic<HWND> languageOverlay{nullptr};
 struct LanguageClick {
   HWND taskbar = nullptr;
+  HWND overlay = nullptr;
   POINT point{};
   ULONGLONG time = 0;
   UINT_PTR id = 0;
@@ -12892,6 +13012,42 @@ inline void HandleLanguageHover(HWND bar) {
   it->second->SetLanguageHover(part);
 }
 
+inline void ActivateFromLanguage(HWND taskbar, SplitTray &tray, TrayPart part) {
+  if (part == TrayPart::None)
+    return;
+  CancelSoundTap();
+  if (part == TrayPart::Overflow) {
+    pendingQuick = {};
+    tray.OpenOverflow();
+    return;
+  }
+  if (part == TrayPart::Notifications) {
+    pendingQuick = {};
+    LaunchTrayUri(L"ms-actioncenter:");
+    return;
+  }
+  if (part == TrayPart::Sound && !SettingsSnapshot().quickSoundAccess)
+    part = TrayPart::Quick;
+  if (!ClickTrayPart(taskbar, part) && part == TrayPart::Sound && !OpenNativeSound())
+    ActivateTrayPart(TrayPart::Quick);
+}
+
+// InputSwitch normally dismisses on button-up. Ask its own worker to start
+// closing now, without sending a key or a second tap to the taskbar.
+inline void DismissLanguageOnPress(HWND overlay) {
+  if (!languageDismissMessage || !IsWindowVisible(overlay))
+    return;
+  for (HWND worker = nullptr;
+       (worker = FindWindowExW(HWND_MESSAGE, worker, L"Input Switch Message Worker Window", nullptr));) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(worker, &pid);
+    if (pid == GetCurrentProcessId()) {
+      PostMessageW(worker, languageDismissMessage, 0, 0);
+      return;
+    }
+  }
+}
+
 inline void HandleLanguageClick(HWND taskbar, UINT_PTR id) {
   LanguageClick click;
   {
@@ -12908,21 +13064,15 @@ inline void HandleLanguageClick(HWND taskbar, UINT_PTR id) {
   auto part = it->second->HitTest(click.point);
   if (part == TrayPart::None)
     return;
-  CancelSoundTap();
-  if (part == TrayPart::Overflow) {
+  if (part != TrayPart::Notifications &&
+      GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0) {
+    CancelSoundTap();
     pendingQuick = {};
-    it->second->OpenOverflow();
+    it->second->HoldLanguagePress(part, click.overlay);
+    DismissLanguageOnPress(click.overlay);
     return;
   }
-  if (part == TrayPart::Notifications) {
-    pendingQuick = {};
-    LaunchTrayUri(L"ms-actioncenter:");
-    return;
-  }
-  if (part == TrayPart::Sound && !SettingsSnapshot().quickSoundAccess)
-    part = TrayPart::Quick;
-  if (!ClickTrayPart(taskbar, part) && part == TrayPart::Sound && !OpenNativeSound())
-    ActivateTrayPart(TrayPart::Quick);
+  ActivateFromLanguage(taskbar, *it->second, part);
 }
 
 inline LRESULT CALLBACK LanguageOverlayProc(HWND window, UINT msg, WPARAM w, LPARAM l, DWORD_PTR) {
@@ -12961,7 +13111,7 @@ inline LRESULT CALLBACK LanguageOverlayProc(HWND window, UINT msg, WPARAM w, LPA
             !PtInRect(&rect, point))
           continue;
         std::lock_guard lock(languageMutex);
-        languageClick = {bar, point, GetTickCount64(), ++languageSequence};
+        languageClick = {bar, window, point, GetTickCount64(), ++languageSequence};
         if (!PostMessageW(bar, languageClickMessage, languageClick.id, 0))
           languageClick = {};
         return result;
@@ -13155,7 +13305,47 @@ inline bool BeginLanguageTap(HWND bar, void *self, X::FrameworkElement const &ic
   return false;
 }
 
-inline void WatchLanguagePanel(HWND taskbar, Journal &changes) {
+inline bool IsLanguageIcon(X::FrameworkElement const &icon) {
+  return !!Find(icon, [](auto const &child) {
+    return Class(child) == L"SystemTray.LanguageTextIconContent";
+  });
+}
+
+inline void WatchLanguagePanel(HWND taskbar, C::StackPanel const &panel, Journal &changes) {
+  // The language button doesn't take focus on press. Give focus to the
+  // taskbar now, so Control Center hides while the mouse is still down.
+  // The shell retains its own tap and opens InputSwitch on release.
+  auto pressed = winrt::box_value(X::Input::PointerEventHandler(
+      [taskbar](auto const &, X::Input::PointerRoutedEventArgs const &args) {
+        try {
+          if (stopping || updatingButtons ||
+              args.Pointer().PointerDeviceType() != winrt::Windows::Devices::Input::PointerDeviceType::Mouse ||
+              args.GetCurrentPoint(nullptr).Properties().PointerUpdateKind() !=
+                  winrt::Windows::UI::Input::PointerUpdateKind::LeftButtonPressed)
+            return;
+          auto foreground = GetForegroundWindow();
+          // On the first open after enabling the mod the shell window can
+          // already be visible before the page has published its identity.
+          if (!foreground || !IsControlCenterWindow(foreground) ||
+              MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) !=
+                  MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL))
+            return;
+          for (auto node = args.OriginalSource().try_as<X::FrameworkElement>(); node; node = Parent(node)) {
+            if (Class(node) == L"SystemTray.IconView") {
+              if (IsLanguageIcon(node)) {
+                pendingQuick = {};
+                SetForegroundWindow(taskbar);
+              }
+              break;
+            }
+          }
+        } catch (...) {
+          Wh_Log(L"Input switcher press: %08X", winrt::to_hresult());
+        }
+      }));
+  auto event = X::UIElement::PointerPressedEvent();
+  changes.undo.push_back([panel, event, pressed] { panel.RemoveHandler(event, pressed); });
+  panel.AddHandler(event, pressed, true);
   if (languageHoverMessage) {
     changes.undo.push_back([taskbar] {
       std::lock_guard lock(languageMutex);
@@ -13714,6 +13904,19 @@ inline std::mutex pulsesMutex;
 inline std::map<HWND, std::shared_ptr<VolumePulse>> pulses;
 inline void RetrySoundTap();
 inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l, DWORD_PTR) {
+  if (message == WM_TIMER && !updatingButtons && splitBars) {
+    auto it = splitBars->find(window);
+    if (it != splitBars->end() && it->second->Holding(w)) {
+      try {
+        auto part = it->second->PollLanguagePress();
+        if (!stopping && part != TrayPart::None)
+          ActivateFromLanguage(window, *it->second, part);
+      } catch (...) {
+        Wh_Log(L"Tray button release: %08X", winrt::to_hresult());
+      }
+      return 0;
+    }
+  }
   if (languageHoverMessage && message == languageHoverMessage) {
     try {
       HandleLanguageHover(window);
@@ -14094,9 +14297,8 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
                 return;
               }
           auto part = TrayPartOf(icon);
-          if (part == TrayPart::None && Find(icon, [](auto const &child) {
-                return Class(child) == L"SystemTray.LanguageTextIconContent";
-              }) && BeginLanguageTap(IconTaskbar(icon, args.PointerDeviceType() ==
+          if (part == TrayPart::None && IsLanguageIcon(icon) &&
+              BeginLanguageTap(IconTaskbar(icon, args.PointerDeviceType() ==
                                          winrt::Windows::Devices::Input::PointerDeviceType::Mouse),
                                       self, icon, sender, args)) {
             args.Handled(true);

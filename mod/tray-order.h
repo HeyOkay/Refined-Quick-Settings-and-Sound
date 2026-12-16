@@ -37,6 +37,22 @@ inline PanelAction ActionFor(TrayPart part, PanelPage page) {
   return PanelAction::Open;
 }
 
+// Closing an L2 flyout can briefly expose Quick Settings. Only the page
+// selected when the press began can turn that press into a dismissal.
+struct TrayPress {
+  PanelPage dismiss = PanelPage::Closed;
+  bool dismissed = false;
+
+  void Begin(TrayPart button, PanelPage page) {
+    dismiss = ActionFor(button, page) == PanelAction::Dismiss ? page : PanelPage::Closed;
+    dismissed = false;
+  }
+  void Changed(PanelPage page) {
+    if (dismiss != PanelPage::Closed && page != dismiss)
+      dismissed = true;
+  }
+};
+
 using ButtonOrder = std::array<TrayPart, 5>;
 inline constexpr ButtonOrder defaultOrder{TrayPart::Bluetooth, TrayPart::Network, TrayPart::Sound,
                                          TrayPart::Battery, TrayPart::Quick};

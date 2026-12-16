@@ -4,7 +4,7 @@
 
 namespace native::tray {
 inline void ReleaseSplitIcons(X::FrameworkElement const &button);
-inline void WatchLanguagePanel(HWND taskbar, Journal &changes);
+inline void WatchLanguagePanel(HWND taskbar, C::StackPanel const &panel, Journal &changes);
 
 inline TrayPart TrayPartOf(X::FrameworkElement const &icon) {
   for (auto node = icon; node; node = Parent(node)) {
@@ -202,6 +202,28 @@ class SplitTray {
   double scale_ = 1.;
   winrt::weak_ref<C::Control> notificationButton_, overflowButton_;
   TrayPart nativeHover_ = TrayPart::None;
+  Journal overflowHandlers_;
+  winrt::weak_ref<X::FrameworkElement> overflowRoot_;
+  struct HeldButton {
+    HWND bar;
+    HWND overlay;
+    UINT_PTR timer;
+    TrayPart part;
+    C::Control button;
+    Journal visual;
+
+    ~HeldButton() {
+      if (timer)
+        KillTimer(bar, timer);
+      visual.Restore();
+      try {
+        if (button && button.IsLoaded() && button.IsEnabled())
+          X::VisualStateManager::GoToState(button, TrayPointerOver(bar, button) ? L"PointerOver" : L"Normal", true);
+      } catch (...) {
+      }
+    }
+  };
+  std::unique_ptr<HeldButton> held_;
   std::shared_ptr<bool> changed_ = std::make_shared<bool>(false);
 
   C::ItemsControl Button(TrayPart part, PCWSTR name) {
@@ -343,7 +365,7 @@ public:
           !(GetAsyncKeyState(VK_ESCAPE) & 0x8000))
         ActivateTrayPart(TrayPart::Quick);
     }
-    strip_->SetActive(ActiveButton(current.page));
+    strip_->SetActive(current.page);
   }
   void ReloadOrder() { strip_->Reload(); }
   // Explorer can rebuild the icon stack independently of the split buttons.
@@ -351,6 +373,48 @@ public:
   static auto OverflowAction(C::Control const &button) {
     auto peer = X::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
     return peer.try_as<X::Automation::Provider::IInvokeProvider>();
+  }
+  static bool OverflowVisible(HWND bar) {
+    for (HWND window = nullptr;
+         (window = FindWindowExW(nullptr, window, L"TopLevelWindowForOverflowXamlIsland", nullptr));) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(window, &pid);
+      if (pid == GetCurrentProcessId() && WindowShown(window) &&
+          MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == MonitorFromWindow(bar, MONITOR_DEFAULTTONULL))
+        return true;
+    }
+    return false;
+  }
+  // The chevron normally handles Tapped on the control. Observe its template
+  // child before the event bubbles up, without replacing the shell's action.
+  void WatchOverflow(C::Control const &button) {
+    auto root = Named(button, L"ContainerGrid");
+    if (!root || root == overflowRoot_.get())
+      return;
+    overflowHandlers_.Restore();
+    auto bar = strip_->Taskbar();
+    auto wasOpen = std::make_shared<bool>(false);
+    auto down = root.PointerPressed([bar, wasOpen](auto const &, X::Input::PointerRoutedEventArgs const &args) {
+      try {
+        *wasOpen = args.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Mouse &&
+                   args.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed() && OverflowVisible(bar);
+      } catch (...) {
+        *wasOpen = false;
+      }
+    });
+    overflowHandlers_.undo.push_back([root, down] { root.PointerPressed(down); });
+    auto tap = root.Tapped([bar, wasOpen](auto const &, X::Input::TappedRoutedEventArgs const &args) {
+      try {
+        if (std::exchange(*wasOpen, false) && !stopping &&
+            args.PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Mouse &&
+            !OverflowVisible(bar))
+          args.Handled(true);
+      } catch (...) {
+        Wh_Log(L"Tray overflow tap: %08X", winrt::to_hresult());
+      }
+    });
+    overflowHandlers_.undo.push_back([root, tap] { root.Tapped(tap); });
+    overflowRoot_ = winrt::make_weak(root);
   }
   void PrepareOverflow() {
     overflowButton_ = nullptr;
@@ -363,27 +427,57 @@ public:
       });
       if (auto button = element.try_as<C::Control>();
           button && button.IsLoaded() && button.IsEnabled() && button.IsHitTestVisible() &&
-          OverflowAction(button))
+          OverflowAction(button)) {
         overflowButton_ = winrt::make_weak(button);
+        WatchOverflow(button);
+      }
     } catch (...) {
       // Leave native input untouched on taskbars without this provider.
     }
   }
   void OpenOverflow() const {
     auto button = overflowButton_.get();
-    if (!button || !button.IsLoaded() || !button.IsEnabled())
+    if (!button || !button.IsLoaded() || !button.IsEnabled() || OverflowVisible(strip_->Taskbar()))
       return;
-    for (HWND window = nullptr;
-         (window = FindWindowExW(nullptr, window, L"TopLevelWindowForOverflowXamlIsland", nullptr));) {
-      DWORD pid = 0;
-      GetWindowThreadProcessId(window, &pid);
-      if (pid == GetCurrentProcessId() && WindowShown(window) &&
-          MonitorFromWindow(window, MONITOR_DEFAULTTONULL) ==
-              MonitorFromWindow(strip_->Taskbar(), MONITOR_DEFAULTTONULL))
-        return;
-    }
     if (auto action = OverflowAction(button))
       action.Invoke();
+  }
+  // The input switcher's dismiss surface consumed the original press.
+  // Keep the button pressed until release even as that surface closes.
+  void HoldLanguagePress(TrayPart part, HWND overlay) {
+    held_.reset();
+    auto button = part == TrayPart::Overflow ? overflowButton_.get() : strip_->ControlFor(part);
+    if (!button || !button.IsEnabled() || !button.IsLoaded())
+      return;
+    auto bar = strip_->Taskbar();
+    auto held = std::unique_ptr<HeldButton>(new HeldButton{bar, overlay, 0, part, button, {}});
+    auto id = SoundRequestToken(GetTickCount64(), ++nextSoundTap);
+    if (!(held->timer = SetTimer(bar, id, 15, nullptr)))
+      return;
+    if (part == TrayPart::Bluetooth || part == TrayPart::Quick)
+      if (auto content = Named(button, L"ContentPresenter")) {
+        held->visual.Save(content, X::UIElement::OpacityProperty());
+        content.Opacity(.81);
+      }
+    X::VisualStateManager::GoToState(button, L"Pressed", true);
+    held_ = std::move(held);
+  }
+  bool Holding(UINT_PTR id) const { return held_ && held_->timer == id; }
+  TrayPart PollLanguagePress() {
+    auto held = std::move(held_);
+    POINT pt{};
+    if (stopping || !held || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
+        !held->button.IsLoaded() || !held->button.IsEnabled() || !GetCursorPos(&pt) ||
+        HitTest(pt) != held->part)
+      return TrayPart::None;
+    if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0) {
+      held_ = std::move(held);
+      return TrayPart::None;
+    }
+    // The original dismiss surface can stay on top until the release is
+    // processed. Never activate through a different window.
+    auto target = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+    return target == held->bar || target == held->overlay ? held->part : TrayPart::None;
   }
   TrayPart HitTest(POINT screen) const {
     auto part = strip_->HitTest(screen);
@@ -508,6 +602,7 @@ public:
              Icon(L"quick-settings", models.glyph, 1.5), models.tooltip);
     strip_->Attach(taskbar, vertical_);
     panel.Children().InsertAt(index, strip_->Grid());
+    PrepareOverflow();
     auto items = group.Items();
     auto token = items.VectorChanged([taskbar, changed = changed_](auto const &, auto const &) {
       if (!stopping && !*changed)
@@ -516,12 +611,14 @@ public:
     changes_.undo.push_back([items, token] { items.VectorChanged(token); });
     changes_.Save(group, X::UIElement::VisibilityProperty());
     group.Visibility(X::Visibility::Collapsed);
-    WatchLanguagePanel(taskbar, changes_);
+    WatchLanguagePanel(taskbar, panel, changes_);
     PageChanged();
     return true;
   }
 
   ~SplitTray() {
+    held_.reset();
+    overflowHandlers_.Restore();
     if (nativeHover_ != TrayPart::None)
       try { SetLanguageHover(TrayPart::None); } catch (...) {}
     if (pendingQuick.taskbar == strip_->Taskbar())

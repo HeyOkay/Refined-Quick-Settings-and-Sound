@@ -134,6 +134,24 @@ int main() {
           ActionFor(TrayPart::Quick, PanelPage::Other) != PanelAction::SwitchToQuick)
         return 42;
       std::puts("PASS: active tray button follows the page, repeated clicks dismiss, QS switches from L2");
+      for (auto page : {PanelPage::Network, PanelPage::Bluetooth, PanelPage::Sound,
+                        PanelPage::Other, PanelPage::Quick, PanelPage::Closed}) {
+        for (auto button : defaultOrder) {
+          TrayPress press;
+          press.Begin(button, page);
+          press.Changed(page);
+          if (press.dismissed)
+            return 60;
+          press.Changed(PanelPage::Quick);
+          press.Changed(PanelPage::Closed);
+          if (press.dismissed != (page != PanelPage::Other && ActiveButton(page) == button))
+            return 61;
+          press.Begin(button, PanelPage::Closed);
+          if (press.dismissed)
+            return 62;
+        }
+      }
+      std::puts("PASS: held tray clicks respect the page at press, including transient QS during dismissal");
       for (double dpi : {1., 1.25, 1.5, 1.75, 2.}) {
         double x = 1754.4, y = 0;
         auto edge = std::round((x + 32) * dpi);

@@ -995,6 +995,19 @@ inline std::mutex pulsesMutex;
 inline std::map<HWND, std::shared_ptr<VolumePulse>> pulses;
 inline void RetrySoundTap();
 inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l, DWORD_PTR) {
+  if (message == WM_TIMER && !updatingButtons && splitBars) {
+    auto it = splitBars->find(window);
+    if (it != splitBars->end() && it->second->Holding(w)) {
+      try {
+        auto part = it->second->PollLanguagePress();
+        if (!stopping && part != TrayPart::None)
+          ActivateFromLanguage(window, *it->second, part);
+      } catch (...) {
+        Wh_Log(L"Tray button release: %08X", winrt::to_hresult());
+      }
+      return 0;
+    }
+  }
   if (languageHoverMessage && message == languageHoverMessage) {
     try {
       HandleLanguageHover(window);
@@ -1375,9 +1388,8 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
                 return;
               }
           auto part = TrayPartOf(icon);
-          if (part == TrayPart::None && Find(icon, [](auto const &child) {
-                return Class(child) == L"SystemTray.LanguageTextIconContent";
-              }) && BeginLanguageTap(IconTaskbar(icon, args.PointerDeviceType() ==
+          if (part == TrayPart::None && IsLanguageIcon(icon) &&
+              BeginLanguageTap(IconTaskbar(icon, args.PointerDeviceType() ==
                                          winrt::Windows::Devices::Input::PointerDeviceType::Mouse),
                                       self, icon, sender, args)) {
             args.Handled(true);

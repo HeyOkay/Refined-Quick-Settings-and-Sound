@@ -51,10 +51,10 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   uint32_t pointer_ = 0;
   ULONGLONG suppressUntil_ = 0;
   ULONGLONG releasedAt_ = 0;
-  bool dismissedOnPress_ = false;
+  TrayPress press_;
   winrt::event_token frame_{};
   Journal handlers_;
-  TrayPart active_ = TrayPart::None;
+  PanelPage page_ = PanelPage::Closed;
   TrayPart languageHover_ = TrayPart::None;
   Journal stateHandlers_;
 
@@ -65,7 +65,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (!state || stopping)
       return;
     auto name = state.Name();
-    bool active = active_ == part;
+    bool active = ActiveButton(page_) == part;
     PCWSTR target = nullptr;
     if (name == L"Normal" || name == L"Checked") {
       bool over = !drag_.active && button.IsEnabled() && TrayPointerOver(taskbar_, button);
@@ -148,7 +148,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (drag_.active)
       suppressUntil_ = GetTickCount64() + 250;
     drag_ = {};
-    dismissedOnPress_ = false;
+    press_ = {};
     lifted_ = TrayPart::None;
     StopFrames();
     for (auto &cell : cells_)
@@ -189,7 +189,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
 
   void Finish(bool drop) {
     auto drag = std::exchange(drag_, {});
-    if (std::exchange(dismissedOnPress_, false) && drop)
+    if (std::exchange(press_, {}).dismissed && drop)
       suppressUntil_ = GetTickCount64() + 250;
     if (drag.active) {
       suppressUntil_ = GetTickCount64() + 250;
@@ -233,7 +233,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   }
 
   void Start(int slot, double axis, uint32_t pointer) {
-    dismissedOnPress_ = false;
+    press_.Begin(cells_[slot].part, page_);
     drag_ = {slot, slot, axis};
     pointer_ = pointer;
     releasedAt_ = 0;
@@ -313,14 +313,18 @@ public:
     }
     return TrayPart::None;
   }
-  void SetActive(TrayPart part) {
-    if (active_ == part)
+  C::Control ControlFor(TrayPart part) const {
+    for (auto const &cell : cells_)
+      if (cell.part == part)
+        return cell.button;
+    return nullptr;
+  }
+  void SetActive(PanelPage page) {
+    if (page_ == page)
       return;
-    auto old = std::exchange(active_, part);
-    // A held press can dismiss the flyout on focus loss before Click/Tapped.
-    // Don't reopen it on release.
-    if (drag_.source >= 0 && !drag_.active && cells_[drag_.source].part == old)
-      dismissedOnPress_ = true;
+    auto old = ActiveButton(std::exchange(page_, page));
+    auto part = ActiveButton(page);
+    press_.Changed(page);
     for (auto const &cell : cells_)
       if (cell.states && (cell.part == old || cell.part == part))
         SyncState(cell.part, cell.button, cell.states);
@@ -335,13 +339,13 @@ public:
       if ((cell.part != old && cell.part != part) || !cell.states || !cell.button.IsEnabled())
         continue;
       bool over = cell.part == part;
-      auto target = cell.part == active_ ? (over ? L"CheckedPointerOver" : L"Checked")
+      auto target = cell.part == ActiveButton(page_) ? (over ? L"CheckedPointerOver" : L"Checked")
                                          : (over ? L"PointerOver" : L"Normal");
       X::VisualStateManager::GoToState(cell.button, target, true);
     }
   }
   bool SuppressClick() const {
-    return drag_.active || dismissedOnPress_ || GetTickCount64() < suppressUntil_;
+    return drag_.active || press_.dismissed || GetTickCount64() < suppressUntil_;
   }
   C::Grid Grid() const { return grid_; }
 
