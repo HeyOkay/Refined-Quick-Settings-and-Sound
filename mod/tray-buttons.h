@@ -1,10 +1,12 @@
 #pragma once
 #include "common.h"
 #include "tray-drag.h"
+#include "tray-tip-handoff.h"
 
 namespace native::tray {
 inline void ReleaseSplitIcons(X::FrameworkElement const &button);
 inline void WatchLanguagePanel(HWND taskbar, C::StackPanel const &panel, Journal &changes);
+inline void DismissLanguageOnPress(HWND overlay);
 
 inline TrayPart TrayPartOf(X::FrameworkElement const &icon) {
   for (auto node = icon; node; node = Parent(node)) {
@@ -103,8 +105,10 @@ inline TrayPanel CurrentPanel(HWND taskbar) {
 struct PendingQuick {
   HWND taskbar = nullptr, panel = nullptr;
   ULONGLONG until = 0;
+  QuickReopen reopen;
 };
 inline thread_local PendingQuick pendingQuick;
+inline void RequestTraySelection(HWND taskbar, TrayPart part);
 
 inline bool ClickTrayPart(HWND taskbar, TrayPart part) {
   pendingQuick = {};
@@ -112,10 +116,12 @@ inline bool ClickTrayPart(HWND taskbar, TrayPart part) {
     return false;
   auto current = CurrentPanel(taskbar);
   auto action = ActionFor(part, current.page);
+  // Includes keyboard activation and presses forwarded from the input switcher.
+  RequestTraySelection(taskbar, part);
   if (action == PanelAction::Open)
     return ActivateTrayPart(part);
   if (action == PanelAction::SwitchToQuick)
-    pendingQuick = {taskbar, current.window, GetTickCount64() + 1200};
+    pendingQuick = {taskbar, current.window, GetTickCount64() + 1200, {}};
   if (ActivateTrayPart(TrayPart::Quick))
     return true;
   pendingQuick = {};
@@ -200,7 +206,7 @@ class SplitTray {
   double slot_ = 32;
   bool vertical_ = false;
   double scale_ = 1.;
-  winrt::weak_ref<C::Control> notificationButton_, overflowButton_;
+  winrt::weak_ref<C::Control> notificationButton_, overflowButton_, languageButton_;
   TrayPart nativeHover_ = TrayPart::None;
   Journal overflowHandlers_;
   winrt::weak_ref<X::FrameworkElement> overflowRoot_;
@@ -211,6 +217,7 @@ class SplitTray {
     TrayPart part;
     C::Control button;
     Journal visual;
+    bool firstFrame = true;
 
     ~HeldButton() {
       if (timer)
@@ -356,16 +363,63 @@ class SplitTray {
   }
 
 public:
+  // Release only the native checked background. Windows still owns the
+  // open state, hover, capture, and the command on button-up.
+  void ReleaseLanguageHighlight(bool confirmedOtherButton) {
+    auto language = languageButton_.get();
+    if (!language || !language.IsLoaded()) {
+      if (auto stack = Named(panel_, L"NonActivatableStack")) {
+        auto glyph = tray::Find(stack, [](auto const &e) {
+          return Class(e) == L"SystemTray.LanguageTextIconContent";
+        });
+        for (auto e = glyph; e; e = Parent(e))
+          if (Class(e) == L"SystemTray.IconView") {
+            language = e.try_as<C::Control>();
+            if (language)
+              languageButton_ = winrt::make_weak(language);
+            break;
+          }
+      }
+    }
+    if (language && language.IsLoaded() && language.IsEnabled() &&
+        (confirmedOtherButton || !TrayPointerOver(strip_->Taskbar(), language)))
+      X::VisualStateManager::GoToState(language, L"Normal", true);
+  }
+  void ReleaseNativeHighlights(TrayPart pressed = TrayPart::None) {
+    auto release = [bar = strip_->Taskbar()](C::Control const &button) {
+      if (button && button.IsLoaded() && button.IsEnabled() && !TrayPointerOver(bar, button))
+        X::VisualStateManager::GoToState(button, L"Normal", true);
+    };
+    if (pressed != TrayPart::Notifications)
+      release(notificationButton_.get());
+    if (pressed != TrayPart::Overflow)
+      release(overflowButton_.get());
+    ReleaseLanguageHighlight(pressed != TrayPart::None);
+  }
+  void RequestSelection(TrayPart part) { strip_->Request(part); }
   void PageChanged(HWND panel = nullptr, bool hidden = false) {
     auto bar = strip_->Taskbar();
     auto current = CurrentPanel(bar);
-    if (pendingQuick.taskbar == bar && pendingQuick.panel == panel && hidden) {
-      auto request = std::exchange(pendingQuick, PendingQuick{});
-      if (current.page == PanelPage::Closed && GetTickCount64() <= request.until &&
-          !(GetAsyncKeyState(VK_ESCAPE) & 0x8000))
-        ActivateTrayPart(TrayPart::Quick);
+    if (pendingQuick.taskbar == bar) {
+      auto now = GetTickCount64();
+      if (pendingQuick.reopen.deadline) {
+        if (pendingQuick.reopen.Arrived(current.page, now)) {
+          if (current.window == GetForegroundWindow())
+            SetForegroundWindow(bar);
+          else
+            ActivateTrayPart(TrayPart::Quick);
+        }
+        if (!pendingQuick.reopen.Active(now))
+          pendingQuick = {};
+      } else if (pendingQuick.panel == panel && hidden) {
+        if (current.page == PanelPage::Closed && now <= pendingQuick.until &&
+            !(GetAsyncKeyState(VK_ESCAPE) & 0x8000) && ActivateTrayPart(TrayPart::Quick))
+          pendingQuick.reopen.Start(now);
+        else
+          pendingQuick = {};
+      }
     }
-    strip_->SetActive(current.page);
+    strip_->SetActive(current.page, hidden && !WindowShown(panel));
   }
   void ReloadOrder() { strip_->Reload(); }
   // Explorer can rebuild the icon stack independently of the split buttons.
@@ -374,9 +428,11 @@ public:
     auto peer = X::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
     return peer.try_as<X::Automation::Provider::IInvokeProvider>();
   }
-  static bool OverflowVisible(HWND bar) {
+  static bool OverflowVisible(HWND bar, HWND only = nullptr) {
     for (HWND window = nullptr;
          (window = FindWindowExW(nullptr, window, L"TopLevelWindowForOverflowXamlIsland", nullptr));) {
+      if (only && window != only)
+        continue;
       DWORD pid = 0;
       GetWindowThreadProcessId(window, &pid);
       if (pid == GetCurrentProcessId() && WindowShown(window) &&
@@ -444,16 +500,16 @@ public:
   }
   // The input switcher's dismiss surface consumed the original press.
   // Keep the button pressed until release even as that surface closes.
-  void HoldLanguagePress(TrayPart part, HWND overlay) {
+  bool HoldLanguagePress(TrayPart part, HWND overlay) {
     held_.reset();
     auto button = part == TrayPart::Overflow ? overflowButton_.get() : strip_->ControlFor(part);
     if (!button || !button.IsEnabled() || !button.IsLoaded())
-      return;
+      return false;
     auto bar = strip_->Taskbar();
     auto held = std::unique_ptr<HeldButton>(new HeldButton{bar, overlay, 0, part, button, {}});
     auto id = SoundRequestToken(GetTickCount64(), ++nextSoundTap);
     if (!(held->timer = SetTimer(bar, id, 15, nullptr)))
-      return;
+      return false;
     if (part == TrayPart::Bluetooth || part == TrayPart::Quick)
       if (auto content = Named(button, L"ContentPresenter")) {
         held->visual.Save(content, X::UIElement::OpacityProperty());
@@ -461,6 +517,7 @@ public:
       }
     X::VisualStateManager::GoToState(button, L"Pressed", true);
     held_ = std::move(held);
+    return true;
   }
   bool Holding(UINT_PTR id) const { return held_ && held_->timer == id; }
   TrayPart PollLanguagePress() {
@@ -471,6 +528,10 @@ public:
         HitTest(pt) != held->part)
       return TrayPart::None;
     if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0) {
+      // InputSwitch dismissal can stall the taskbar dispatcher until the
+      // overlay hides. Give XAML a frame to commit Normal and Pressed first.
+      if (std::exchange(held->firstFrame, false))
+        DismissLanguageOnPress(held->overlay);
       held_ = std::move(held);
       return TrayPart::None;
     }
@@ -526,12 +587,14 @@ public:
         X::VisualStateManager::GoToState(button, target == next ? L"PointerOver" : L"Normal", true);
     }
   }
-  bool SuppressClick(X::FrameworkElement const &icon) const {
-    if (strip_->SuppressClick())
-      for (auto e = icon; e; e = Parent(e))
-        if (e == strip_->Grid())
-          return true;
+  bool Contains(X::FrameworkElement const &element) const {
+    for (auto e = element; e; e = Parent(e))
+      if (e == strip_->Grid())
+        return true;
     return false;
+  }
+  bool SuppressClick(X::FrameworkElement const &icon) const {
+    return strip_->SuppressClick() && Contains(icon);
   }
 
   bool Current() const {
@@ -612,6 +675,7 @@ public:
     changes_.Save(group, X::UIElement::VisibilityProperty());
     group.Visibility(X::Visibility::Collapsed);
     WatchLanguagePanel(taskbar, panel, changes_);
+    TrayTipHandoff::Attach(taskbar, panel, changes_);
     PageChanged();
     return true;
   }
@@ -640,6 +704,13 @@ public:
 using SplitBars = std::map<HWND, std::unique_ptr<SplitTray>>;
 [[clang::no_destroy]] inline thread_local std::optional<SplitBars> splitBars;
 inline thread_local bool updatingButtons = false;
+
+inline void RequestTraySelection(HWND taskbar, TrayPart part) {
+  if (!splitBars || updatingButtons)
+    return;
+  if (auto it = splitBars->find(taskbar); it != splitBars->end())
+    it->second->RequestSelection(part);
+}
 
 inline void SyncButtons(HWND taskbar, bool enabled) noexcept {
   if (stopping || updatingButtons || !taskbar)

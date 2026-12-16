@@ -5,21 +5,33 @@ namespace native {
 // partially constructed `this`. Pattern validated in ControlCenter.pdb.
 using Focus = int(WINAPI *)(void *, void *);
 using Connect = int(WINAPI *)(void *, int, void *);
+using MeasureMixer = int(WINAPI *)(void *, winrt::Windows::Foundation::Size,
+                                  winrt::Windows::Foundation::Size *);
+inline MeasureMixer originalMeasureMixer = nullptr;
+using PageIntro = void(WINAPI *)(void *, X::UIElement *, X::UIElement *, bool);
+using PendingDeepLink = void(WINAPI *)(void *, bool);
+inline PageIntro originalPageIntro = nullptr;
+inline PendingDeepLink originalPendingDeepLink = nullptr;
+inline thread_local void *launchingView = nullptr;
 inline Focus originalViewFocus = nullptr, originalPageFocus = nullptr;
 inline Connect originalViewConnect = nullptr;
 inline std::atomic<int> discoveryState{0}; // 0 waiting, 1 installing, 2 ready, 3 failed
 inline std::mutex discoveryMutex;
 inline std::mutex discoveryInstallMutex;
 inline thread_local bool insideDiscovery = false;
-inline void Discovered(void *object, bool deferred) noexcept {
+enum class Discovery { Focus, Connect, Mixer };
+inline void Discovered(void *object, Discovery source) noexcept {
   if (!object || stopping || insideDiscovery)
     return;
   insideDiscovery = true;
   try {
     X::FrameworkElement element{nullptr};
+    // The DLL can share a MeasureOverride implementation between controls.
+    // Only the mixer's first layout needs to participate in discovery.
     if (SUCCEEDED(static_cast<::IUnknown *>(object)->QueryInterface(
             winrt::guid_of<X::FrameworkElement>(), winrt::put_abi(element))) &&
-        element) {
+        element && (source != Discovery::Mixer ||
+                    (!element.IsLoaded() && Class(element) == L"ControlCenter.VolumeMixerList"))) {
       {
         // Unload crosses this lock before taking the runtime snapshot. It is
         // never held while the engine waits for work on the UI thread.
@@ -28,7 +40,9 @@ inline void Discovered(void *object, bool deferred) noexcept {
           runtime = std::make_unique<Runtime>(element);
       }
       if (!stopping && runtime) {
-        if (deferred)
+        if (source == Discovery::Mixer)
+          runtime->DeferMixer(element);
+        else if (source == Discovery::Connect)
           runtime->QueueDiscovery(element);
         else
           runtime->OnFocus(element);
@@ -41,18 +55,49 @@ inline void Discovered(void *object, bool deferred) noexcept {
 }
 inline int WINAPI ViewFocus(void *self, void *args) {
   auto result = originalViewFocus(self, args);
-  Discovered(self, false);
+  Discovered(self, Discovery::Focus);
   return result;
 }
 inline int WINAPI PageFocus(void *self, void *args) {
   auto result = originalPageFocus(self, args);
-  Discovered(self, false);
+  Discovered(self, Discovery::Focus);
   return result;
 }
 inline int WINAPI ViewConnect(void *self, int id, void *target) {
   auto result = originalViewConnect(self, id, target);
-  Discovered(target, true);
+  Discovered(target, Discovery::Connect);
   return result;
+}
+inline int WINAPI MixerMeasure(void *self, winrt::Windows::Foundation::Size available,
+                               winrt::Windows::Foundation::Size *desired) {
+  Discovered(self, Discovery::Mixer);
+  return originalMeasureMixer(self, available, desired);
+}
+inline void WINAPI CenterLosingFocus(void *self) {
+  if (!stopping && runtime && runtime->KeepForSound())
+    return;
+  originalCenterDeactivated(self);
+}
+// Control Center marks the view during a direct L2 launch, including keyboard
+// activation. Match only that view on its own UI thread. The pointer is an
+// identity, never dereferenced. In-panel navigation keeps both animations.
+inline void WINAPI TrackDeepLink(void *self, bool pending) {
+  if (pending && !stopping)
+    launchingView = self;
+  else if (launchingView == self)
+    launchingView = nullptr;
+  originalPendingDeepLink(self, pending);
+}
+inline void WINAPI PageIntroOnLaunch(void *self, X::UIElement *from, X::UIElement *to, bool forward) {
+  if (stopping || !forward || launchingView != self || !from || !to) {
+    originalPageIntro(self, from, to, forward);
+    return;
+  }
+  launchingView = nullptr;
+  // MS x64 passes these two non-trivial by-value UIElements indirectly.
+  // The callee releases both temporaries even on the no-animation path.
+  *from = nullptr;
+  *to = nullptr;
 }
 inline bool HookControlCenter(HMODULE controlCenter, bool applyNow) {
   std::lock_guard installLock(discoveryInstallMutex);
@@ -77,6 +122,16 @@ inline bool HookControlCenter(HMODULE controlCenter, bool applyNow) {
       {{LR"(public: virtual int __cdecl winrt::impl::produce<struct winrt::ControlCenter::implementation::FullScreenPage,struct winrt::Windows::UI::Xaml::Controls::IControlOverrides>::OnGotFocus(void *))"},
        &originalPageFocus,
        PageFocus},
+      {{LR"(public: virtual int __cdecl winrt::impl::produce<struct winrt::ControlCenter::implementation::VolumeMixerList,struct winrt::Windows::UI::Xaml::IFrameworkElementOverrides>::MeasureOverride(struct winrt::Windows::Foundation::Size,struct winrt::Windows::Foundation::Size *))"},
+       &originalMeasureMixer, MixerMeasure, true},
+      {{L"private: void __cdecl winrt::ControlCenter::ControlCenterApplication::OnDeactivated(void)"},
+       &originalCenterDeactivated, CenterLosingFocus, true},
+      {{L"public: void __cdecl winrt::ControlCenter::implementation::ControlCenterView::IsPendingShowDeepLinkOnLaunch(bool)"},
+       &originalPendingDeepLink, TrackDeepLink, true},
+      {{LR"(private: void __cdecl winrt::ControlCenter::implementation::ControlCenterView::PlayIntroAnimation(struct winrt::Windows::UI::Xaml::UIElement,struct winrt::Windows::UI::Xaml::UIElement,bool))"},
+       &originalPageIntro, PageIntroOnLaunch, true},
+      {{L"public: static class winrt::ControlCenter::ControlCenterApplication & __cdecl winrt::ControlCenter::ControlCenterApplication::GetInstance(void)"},
+       &centerInstance, nullptr, true},
   };
   bool ok = WindhawkUtils::HookSymbols(controlCenter, controlCenterDllHooks,
                                        ARRAYSIZE(controlCenterDllHooks)) &&

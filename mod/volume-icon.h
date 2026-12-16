@@ -39,12 +39,26 @@ inline winrt::Windows::Foundation::IActivationFactory NativeAnimatedFactory() {
     return NativeFactory(L"Microsoft.UI.Xaml.Controls.AnimatedIcon", module);
   }
 }
-inline PCWSTR VolumeState(float value, bool muted) {
-  return muted           ? L"Mute"
-         : value <= 0    ? L"Volume_00"
-         : value <= .33f ? L"Volume_01"
-         : value <= .66f ? L"Volume_33"
-                         : L"Volume_66";
+inline U::AnimatedVisualPlayer NativeGlyphPlayer(U::IAnimatedVisualSource2 const &source) {
+  winrt::Windows::Foundation::IActivationFactory factory{nullptr};
+  try {
+    factory = winrt::get_activation_factory<U::AnimatedVisualPlayer>();
+  } catch (...) {
+    auto mux = GetModuleHandleW(L"Microsoft.UI.Xaml.dll");
+    if (!mux)
+      throw;
+    factory = NativeFactory(L"Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer", mux);
+  }
+  IInspectable inner{nullptr};
+  auto player = factory.as<U::IAnimatedVisualPlayerFactory>().CreateInstance(nullptr, inner);
+  player.AutoPlay(false);
+  player.Source(source.as<U::IAnimatedVisualSource>());
+  player.Width(16);
+  player.Height(16);
+  player.IsHitTestVisible(false);
+  player.HorizontalAlignment(X::HorizontalAlignment::Center);
+  player.VerticalAlignment(X::VerticalAlignment::Center);
+  return player;
 }
 // The same 16 DIP QA_Volume is used in the panels and the separate tray
 // button. Use the owner's DPI even before the icon enters the visual tree.
@@ -81,6 +95,45 @@ inline void CenterSpeaker(X::FrameworkElement const &visual, X::FrameworkElement
   animation.Children().Append(move);
   animation.Begin();
 }
+
+// QS recycles the mute button and can reset the visual to frame zero while
+// AnimatedIcon.State still reports the right volume. Seek the asset directly
+// on presentation and play its named transitions for actual volume changes.
+class QuickSpeaker {
+  U::IAnimatedVisualSource2 source_ = NativeVolumeSource();
+  U::AnimatedVisualPlayer player_ = NativeGlyphPlayer(source_);
+  X::ElementTheme theme_ = X::ElementTheme::Default;
+  std::wstring state_;
+
+public:
+  U::AnimatedVisualPlayer const &Visual() const { return player_; }
+  void Update(float value, bool muted, X::FrameworkElement const &owner, bool presenting) {
+    auto next = sound::VolumeState(value, muted);
+    auto theme = owner.ActualTheme();
+    if (theme != theme_ || state_.empty()) {
+      source_.SetColorProperty(L"Foreground", theme == X::ElementTheme::Light
+                                                  ? winrt::Windows::UI::Color{0xE4, 0, 0, 0}
+                                                  : winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF});
+      theme_ = theme;
+    }
+    if (!presenting && state_ == next)
+      return;
+    CenterSpeaker(player_, owner, next);
+    auto markers = source_.Markers();
+    bool animate = !presenting && !state_.empty() && player_.IsLoaded() &&
+                   winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
+    if (animate) {
+      auto path = state_ + L"To" + next;
+      if (markers.HasKey(path + L"_Start") && markers.HasKey(path + L"_End")) {
+        player_.PlayAsync(markers.Lookup(path + L"_Start"), markers.Lookup(path + L"_End"), false);
+        state_ = next;
+        return;
+      }
+    }
+    player_.SetProgress(markers.Lookup(sound::VolumeRestMarker(next)));
+    state_ = next;
+  }
+};
 
 // AnimatedIcon queues a state change that arrives during a transition and
 // plays it after the current one, so quick presses of a volume button played
@@ -230,14 +283,6 @@ public:
     } catch (...) {
     }
   }
-  // Loading a cached QS view can reset the player to frame zero (Mute)
-  // without changing AnimatedIcon.State. Re-seek only on presentation.
-  void RestoreFrame() {
-    if (!icon_ || state_.empty() || loading_ || reapplying_)
-      return;
-    SetOn(icon_, L"");
-    SetOn(icon_, state_);
-  }
   // A fresh icon showing the current state, without a transition.
   void Redraw() {
     if (state_.empty() || !host_ || !host_.IsLoaded())
@@ -263,7 +308,7 @@ public:
   X::FrameworkElement Isolated() { return host_; }
   void Update(float value, bool muted, bool available = true,
               X::FrameworkElement const &centerIn = nullptr) {
-    std::wstring state = available ? VolumeState(value, muted) : L"Disabled";
+    std::wstring state = available ? sound::VolumeState(value, muted) : L"Disabled";
     if (state_ == state)
       return;
     if (centerIn) {

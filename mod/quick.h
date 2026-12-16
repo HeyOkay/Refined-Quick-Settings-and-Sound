@@ -198,7 +198,7 @@ class QuickPage {
   P::ButtonBase quickMute_{nullptr};
   C::Button quickMixerButton_{nullptr};
   IInspectable originalMixerIcon_{nullptr};
-  std::shared_ptr<AnimatedVolume> quickIcon_;
+  std::unique_ptr<QuickSpeaker> quickIcon_;
   sound::WheelVolume volumeWheel_;
   int quickGlyph_ = -2;
   bool quickSync_ = false, quickAvailable_ = false;
@@ -228,15 +228,21 @@ class QuickPage {
   }
   void QuickGlyph(float value, bool muted, bool presenting = false) {
     if (quickIcon_) {
-      auto host = quickIcon_->Isolated();
-      if (quickMute_ && quickMute_.Content() != host) {
-        quickMute_.Content(host);
-        presenting = true;
+      try {
+        auto const &visual = quickIcon_->Visual();
+        if (quickMute_ && quickMute_.Content() != visual) {
+          quickMute_.Content(visual);
+          presenting = true;
+        }
+        quickIcon_->Update(value, muted || !quickAvailable_, view_, presenting);
+        return;
+      } catch (...) {
+        Wh_Log(L"Quick volume animation: %08X", winrt::to_hresult());
+        quickIcon_.reset();
+        quickGlyph_ = -2;
       }
-      quickIcon_->Update(value, muted, quickAvailable_, view_);
-      if (presenting)
-        quickIcon_->RestoreFrame();
-    } else if (int glyph = sound::VolumeIcon(value, muted); quickMute_ && glyph != quickGlyph_) {
+    }
+    if (int glyph = sound::VolumeIcon(value, muted); quickMute_ && glyph != quickGlyph_) {
       quickMute_.Content(VolumeGlyph(view_, glyph));
       quickGlyph_ = glyph;
     }
@@ -674,25 +680,7 @@ class QuickPage {
       if (markers.HasKey(L"Brightness_at_100"))
         brightTo_ = markers.Lookup(L"Brightness_at_100");
     }
-    winrt::Windows::Foundation::IActivationFactory factory{nullptr};
-    try {
-      factory = winrt::get_activation_factory<U::AnimatedVisualPlayer>();
-    } catch (...) {
-      auto mux = GetModuleHandleW(L"Microsoft.UI.Xaml.dll");
-      if (!mux)
-        throw;
-      factory = NativeFactory(L"Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer", mux);
-    }
-    // Composable class: IActivationFactory::ActivateInstance returns E_NOTIMPL.
-    IInspectable inner{nullptr};
-    brightPlayer_ = factory.as<U::IAnimatedVisualPlayerFactory>().CreateInstance(nullptr, inner);
-    brightPlayer_.AutoPlay(false);
-    brightPlayer_.Source(source.as<U::IAnimatedVisualSource>());
-    brightPlayer_.Width(16);
-    brightPlayer_.Height(16);
-    brightPlayer_.IsHitTestVisible(false);
-    brightPlayer_.HorizontalAlignment(X::HorizontalAlignment::Center);
-    brightPlayer_.VerticalAlignment(X::VerticalAlignment::Center);
+    brightPlayer_ = NativeGlyphPlayer(source);
   }
   void ShowBrightness(int value) {
     if (!brightPlayer_)
@@ -1686,7 +1674,7 @@ class QuickPage {
       return;
     if (settings_.altQuickVolume)
       try {
-        quickIcon_ = std::make_shared<AnimatedVolume>();
+        quickIcon_ = std::make_unique<QuickSpeaker>();
       } catch (...) {
         Wh_Log(L"QuickVolumeIconError %08X", winrt::to_hresult());
       }
@@ -1715,7 +1703,7 @@ class QuickPage {
     quickMute_ = mute;
     quickGlyph_ = -2;
     if (quickIcon_)
-      mute.Content(quickIcon_->Isolated());
+      mute.Content(quickIcon_->Visual());
     Keep(mute.Loaded(winrt::auto_revoke, [this](auto &&, auto &&) {
       try {
         if (!restoring_ && quickIcon_)
@@ -2342,8 +2330,8 @@ public:
       quickGlyph_ = -2;
       if (next.altQuickVolume)
         try {
-          quickIcon_ = std::make_shared<AnimatedVolume>();
-          quickMute_.Content(quickIcon_->Isolated());
+          quickIcon_ = std::make_unique<QuickSpeaker>();
+          quickMute_.Content(quickIcon_->Visual());
         } catch (...) {
           quickIcon_.reset();
           Wh_Log(L"QuickVolumeIconError %08X", winrt::to_hresult());

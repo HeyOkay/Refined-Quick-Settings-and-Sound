@@ -52,9 +52,13 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   ULONGLONG suppressUntil_ = 0;
   ULONGLONG releasedAt_ = 0;
   TrayPress press_;
+  bool restorePress_ = false;
   winrt::event_token frame_{};
   Journal handlers_;
   PanelPage page_ = PanelPage::Closed;
+  TrayPart selected_ = TrayPart::None;
+  TraySelection selection_;
+  X::DispatcherTimer settle_;
   TrayPart languageHover_ = TrayPart::None;
   Journal stateHandlers_;
 
@@ -65,18 +69,37 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (!state || stopping)
       return;
     auto name = state.Name();
-    bool active = ActiveButton(page_) == part;
+    bool active = selected_ == part;
+    bool nativeActive = active && (part == TrayPart::Sound || part == TrayPart::Network);
     PCWSTR target = nullptr;
-    if (name == L"Normal" || name == L"Checked") {
-      bool over = !drag_.active && button.IsEnabled() && TrayPointerOver(taskbar_, button);
+    if (name == L"Normal" || name == L"Checked" || name == L"PointerOver" || name == L"CheckedPointerOver") {
+      // InputSwitch may have supplied the hover without a corresponding
+      // XAML PointerExited. Never turn a stale CheckedPointerOver into hover.
+      bool over = !drag_.active && button.IsEnabled() &&
+                  (languageHover_ == part || TrayPointerOver(taskbar_, button));
+      // IconView resets to Normal on repeat presses. A nested state change
+      // can be overwritten by the same transition. Finish it before rendering.
+      if (nativeActive && name == L"Normal" && over && drag_.source >= 0 &&
+          press_.dismiss == page_) {
+        restorePress_ = true;
+        return;
+      }
       target = active ? (over ? L"CheckedPointerOver" : L"Checked")
                       : (over ? L"PointerOver" : L"Normal");
-    } else if (name == L"PointerOver" || name == L"CheckedPointerOver")
-      target = active ? L"CheckedPointerOver" : L"PointerOver";
-    else if (name == L"Pressed" || name == L"CheckedPressed")
-      target = active ? L"CheckedPressed" : L"Pressed";
-    if (target && name != target)
-      X::VisualStateManager::GoToState(button, target, true);
+    } else if (name == L"Pressed" || name == L"CheckedPressed")
+      target = active && !nativeActive ? L"CheckedPressed" : L"Pressed";
+    if (target && name != target) {
+      bool restore = nativeActive && name == L"Normal";
+      X::VisualStateManager::GoToState(button, target, !restore);
+    }
+  }
+  void Select(TrayPart part) {
+    if (selected_ == part)
+      return;
+    auto old = std::exchange(selected_, part);
+    for (auto const &cell : cells_)
+      if (cell.states && (cell.part == old || cell.part == part))
+        SyncState(cell.part, cell.button, cell.states);
   }
   void BindStates() {
     stateHandlers_.Restore();
@@ -149,6 +172,8 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
       suppressUntil_ = GetTickCount64() + 250;
     drag_ = {};
     press_ = {};
+    restorePress_ = false;
+    selection_ = {};
     lifted_ = TrayPart::None;
     StopFrames();
     for (auto &cell : cells_)
@@ -189,8 +214,16 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
 
   void Finish(bool drop) {
     auto drag = std::exchange(drag_, {});
+    bool pending = std::exchange(restorePress_, false);
+    if (!drop || drag.active)
+      selection_ = {};
     if (std::exchange(press_, {}).dismissed && drop)
       suppressUntil_ = GetTickCount64() + 250;
+    if (pending && !drag.active && drag.source >= 0) {
+      auto const &cell = cells_[drag.source];
+      if (cell.states)
+        SyncState(cell.part, cell.button, cell.states);
+    }
     if (drag.active) {
       suppressUntil_ = GetTickCount64() + 250;
       if (drop && drag.source != drag.target) {
@@ -228,12 +261,19 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
         Finish(false);
         return;
       }
+      if (std::exchange(restorePress_, false) && !releasedAt_ && !drag_.active) {
+        auto const &cell = cells_[drag_.source];
+        if (cell.part == selected_ && TrayPointerOver(taskbar_, cell.button))
+          X::VisualStateManager::GoToState(cell.button, L"Pressed", false);
+      }
     }
     Paint();
   }
 
   void Start(int slot, double axis, uint32_t pointer) {
     press_.Begin(cells_[slot].part, page_);
+    // The old panel starts closing on down, before Tapped runs on up.
+    Request(cells_[slot].part);
     drag_ = {slot, slot, axis};
     pointer_ = pointer;
     releasedAt_ = 0;
@@ -319,15 +359,37 @@ public:
         return cell.button;
     return nullptr;
   }
-  void SetActive(PanelPage page) {
-    if (page_ == page)
+  void Request(TrayPart part) {
+    // A timer started for an intermediate page belongs to the old request.
+    bool settling = settle_.IsEnabled();
+    bool release = selection_.Request(part, GetTickCount64(), selected_);
+    if (!release && !settling && part != TrayPart::Outside)
       return;
-    auto old = ActiveButton(std::exchange(page_, page));
-    auto part = ActiveButton(page);
+    // Start the native fade on pointer-down. Keep page_ intact for tap
+    // routing, and recover the real selection if the switch is cancelled.
+    settle_.Stop();
+    settle_.Interval(std::chrono::milliseconds(900));
+    settle_.Start();
+    if (part == TrayPart::Outside)
+      SetLanguageHover(TrayPart::None);
+    Select(TrayPart::None);
+  }
+  void SetActive(PanelPage page, bool hidden) {
+    if (page_ == page && selection_.requested != TrayPart::Outside)
+      return;
+    page_ = page;
     press_.Changed(page);
-    for (auto const &cell : cells_)
-      if (cell.states && (cell.part == old || cell.part == part))
-        SyncState(cell.part, cell.button, cell.states);
+    if (selection_.Defer(page, GetTickCount64(), hidden)) {
+      if (selection_.requested == TrayPart::Outside)
+        return;
+      settle_.Stop();
+      settle_.Interval(std::chrono::milliseconds(160));
+      Select(TrayPart::None);
+      settle_.Start();
+    } else {
+      settle_.Stop();
+      Select(ActiveButton(page));
+    }
   }
   // The input switcher covers the taskbar, so XAML receives no PointerEntered
   // or PointerExited. Use the same OmniButton states as a real mouse hover.
@@ -339,8 +401,8 @@ public:
       if ((cell.part != old && cell.part != part) || !cell.states || !cell.button.IsEnabled())
         continue;
       bool over = cell.part == part;
-      auto target = cell.part == ActiveButton(page_) ? (over ? L"CheckedPointerOver" : L"Checked")
-                                         : (over ? L"PointerOver" : L"Normal");
+      auto target = cell.part == selected_ ? (over ? L"CheckedPointerOver" : L"Checked")
+                                           : (over ? L"PointerOver" : L"Normal");
       X::VisualStateManager::GoToState(cell.button, target, true);
     }
   }
@@ -366,6 +428,23 @@ public:
   void Attach(HWND taskbar, bool vertical) {
     taskbar_ = taskbar;
     vertical_ = vertical;
+    // The requested page wins immediately. Reconcile a different page only
+    // if it persists (e.g. the shell fell back to the main panel).
+    auto settled = settle_.Tick([weak = weak_from_this()](auto const &, auto const &) {
+      if (auto self = weak.lock())
+        try {
+          self->settle_.Stop();
+          self->selection_ = {};
+          if (!stopping)
+            self->Select(ActiveButton(self->page_));
+        } catch (...) {
+          Wh_Log(L"Tray selection: %08X", winrt::to_hresult());
+        }
+    });
+    handlers_.undo.push_back([timer = settle_, settled] {
+      timer.Stop();
+      timer.Tick(settled);
+    });
     grid_.Name(L"RefinedTrayButtons");
     for (size_t i = 0; i < cells_.size(); ++i) {
       if (vertical) {
@@ -391,6 +470,39 @@ public:
       }
     });
     handlers_.undo.push_back([grid = grid_, loaded] { grid.Loaded(loaded); });
+
+    // ShellHost loses activation before Explorer receives the press. Publish
+    // the actual hovered button, including its current position after a drag.
+    for (auto const &cell : cells_) {
+      if (cell.part != TrayPart::Sound)
+        continue;
+      auto button = cell.button;
+      auto enter = button.PointerEntered([taskbar](auto const &sender, auto const &args) {
+        RemovePropW(taskbar, traySoundBounds);
+        try {
+          if (stopping || args.Pointer().PointerDeviceType() != winrt::Windows::Devices::Input::PointerDeviceType::Mouse)
+            return;
+          auto element = sender.template as<X::FrameworkElement>();
+          auto pos = element.TransformToVisual(nullptr).TransformPoint({0, 0});
+          auto scale = element.XamlRoot().RasterizationScale();
+          auto bounds = SoundBounds(std::lround(pos.X * scale), std::lround(pos.Y * scale),
+                                    std::lround((pos.X + element.ActualWidth()) * scale),
+                                    std::lround((pos.Y + element.ActualHeight()) * scale));
+          if (bounds)
+            SetPropW(taskbar, traySoundBounds, reinterpret_cast<HANDLE>(bounds));
+        } catch (...) {
+          // A disappearing button uses the shell's regular dismissal.
+        }
+      });
+      handlers_.undo.push_back([button, enter, taskbar] {
+        RemovePropW(taskbar, traySoundBounds);
+        button.PointerEntered(enter);
+      });
+      auto exit = button.PointerExited([taskbar](auto const &, auto const &) {
+        RemovePropW(taskbar, traySoundBounds);
+      });
+      handlers_.undo.push_back([button, exit] { button.PointerExited(exit); });
+    }
 
     for (auto event : {X::UIElement::PointerPressedEvent(), X::UIElement::PointerMovedEvent(),
                        X::UIElement::PointerReleasedEvent(), X::UIElement::PointerCanceledEvent()}) {

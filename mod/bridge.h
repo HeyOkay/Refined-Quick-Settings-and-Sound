@@ -88,11 +88,93 @@ inline bool Dispatch(HWND window, std::function<void()> action) {
 }
 
 struct Runtime;
+using CenterDeactivated = void(WINAPI *)(void *);
+using CenterInstance = void *(WINAPI *)();
+inline CenterDeactivated originalCenterDeactivated = nullptr;
+inline CenterInstance centerInstance = nullptr;
 inline void CALLBACK PanelVisibilityChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
 inline std::mutex runtimesMutex;
 inline std::map<DWORD, Runtime *> runtimes;
 struct Runtime {
   HWND window = nullptr, pulseWindow = nullptr;
+  UINT_PTR soundDismissTimer = 0;
+  bool soundReleaseSeen = false;
+  winrt::Windows::UI::Composition::Visual soundExit{nullptr};
+  winrt::Windows::Foundation::Numerics::float3 soundExitOffset{};
+  void EndSoundExit() noexcept {
+    if (auto visual = std::exchange(soundExit, nullptr)) {
+      try {
+        visual.StopAnimation(L"Offset");
+        visual.Offset(soundExitOffset);
+      } catch (...) {
+      }
+    }
+  }
+  // Start the outgoing motion on press, without dismissing the shared HWND.
+  // Composition keeps moving while the UI thread prepares the Sound page.
+  void BeginSoundExit() noexcept {
+    try {
+      if (soundExit || quickPages.size() != 1 ||
+          !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
+        return;
+      auto view = quickPages.front()->View();
+      if (!view || !view.IsLoaded())
+        return;
+      auto region = Parent(view);
+      while (region && region.Name() != L"ControlCenterRegion")
+        region = Parent(region);
+      if (!region || region.ActualHeight() < 1)
+        return;
+      using winrt::Windows::Foundation::Numerics::float2;
+      auto visual = X::Hosting::ElementCompositionPreview::GetElementVisual(region);
+      auto compositor = visual.Compositor();
+      auto motion = compositor.CreateVector3KeyFrameAnimation();
+      auto target = soundExitOffset = visual.Offset();
+      target.y += float(region.ActualHeight()) + 20;
+      motion.InsertKeyFrame(1, target, compositor.CreateCubicBezierEasingFunction(
+                                             float2{.55f, 0}, float2{1, 1}));
+      motion.Duration(std::chrono::milliseconds(135));
+      visual.StartAnimation(L"Offset", motion);
+      soundExit = visual;
+    } catch (...) {
+      EndSoundExit();
+    }
+  }
+  void CancelSoundDismiss() {
+    if (soundDismissTimer && pulseWindow)
+      KillTimer(pulseWindow, soundDismissTimer);
+    soundDismissTimer = 0;
+    soundReleaseSeen = false;
+  }
+  static bool PrimaryDown() {
+    return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+  }
+  bool OverSoundButton() const {
+    POINT p{};
+    if (!GetCursorPos(&p))
+      return false;
+    HWND bar = GetAncestor(WindowFromPoint(p), GA_ROOT);
+    if (!bar)
+      return false;
+    auto bounds = reinterpret_cast<UINT_PTR>(GetPropW(bar, traySoundBounds));
+    return bounds && MonitorFromWindow(bar, MONITOR_DEFAULTTONULL) == presentedMonitor &&
+           ScreenToClient(bar, &p) && tray::InSoundBounds(bounds, p.x, p.y);
+  }
+  bool KeepForSound() {
+    if (!appliedSettings.separateTrayButtons || !appliedSettings.quickSoundAccess ||
+        !window || window != pulseWindow || window != presentedPanel ||
+        presentedPage == tray::PanelPage::Sound || !centerInstance ||
+        !PrimaryDown() || !OverSoundButton())
+      return false;
+    // The tap sends Win+Ctrl+V immediately. The timer only recovers a drag,
+    // cancelled gesture or failed shortcut. Activation cancels it on success.
+    if (!soundDismissTimer) {
+      soundDismissTimer = SetTimer(window, reinterpret_cast<UINT_PTR>(&soundDismissTimer), 80, nullptr);
+      if (soundDismissTimer)
+        BeginSoundExit();
+    }
+    return soundDismissTimer != 0;
+  }
   HWND presentedSound = nullptr, presentedPanel = nullptr;
   HMONITOR presentedMonitor = nullptr;
   tray::PanelPage presentedPage = tray::PanelPage::Closed;
@@ -115,7 +197,9 @@ struct Runtime {
     winrt::weak_ref<X::FrameworkElement> page;
     winrt::event_token loading{}, loaded{}, layout{};
     std::unique_ptr<Journal> firstFrame;
+    std::unique_ptr<Journal> deferredMixer;
     ULONGLONG hiddenAt = 0;
+    ULONGLONG deferredAt = 0;
   };
   std::vector<PageWatch> pageWatches;
   struct ViewWatch {
@@ -158,6 +242,8 @@ struct Runtime {
       }
   }
   void ClearPresentation(bool hidden = false) {
+    EndSoundExit();
+    CancelSoundDismiss();
     ClearSoundPresentation();
     PublishPanel(nullptr, nullptr, tray::PanelPage::Closed, hidden);
   }
@@ -233,6 +319,28 @@ struct Runtime {
   static LRESULT CALLBACK VolumeProc(HWND handle, UINT message, WPARAM w, LPARAM l,
                                      DWORD_PTR reference) {
     auto self = reinterpret_cast<Runtime *>(reference);
+    if (self->soundDismissTimer && handle == self->pulseWindow) {
+      if (message == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE && !self->soundExit)
+        self->CancelSoundDismiss();
+      if (message == WM_TIMER && w == self->soundDismissTimer) {
+        // A release may be queued in Explorer. Give it one tick to reach
+        // ShellHost, regardless of how long the user held the button down.
+        if (!stopping && !self->soundReleaseSeen) {
+          if (!PrimaryDown()) {
+            self->soundReleaseSeen = true;
+            return 0;
+          }
+          if (self->OverSoundButton() && !(GetAsyncKeyState(VK_ESCAPE) & 0x8000))
+            return 0;
+        }
+        self->CancelSoundDismiss();
+        self->EndSoundExit();
+        if (!stopping && GetForegroundWindow() != handle && WindowShown(handle) &&
+            centerInstance && originalCenterDeactivated)
+          originalCenterDeactivated(centerInstance());
+        return 0;
+      }
+    }
     if (message == volumePulseMessage) {
       if (self->volumePulse)
         self->volumePulse->queued = false;
@@ -256,6 +364,7 @@ struct Runtime {
       if (self->presentedSound == handle || self->presentedPanel == handle)
         self->ClearPresentation();
       if (self->pulseWindow == handle) {
+        self->CancelSoundDismiss();
         if (self->volumePulse)
           self->volumePulse->active = false;
         self->pulseWindow = nullptr;
@@ -273,6 +382,7 @@ struct Runtime {
     window = next;
     if (pulseWindow == next && IsWindow(pulseWindow))
       return;
+    CancelSoundDismiss();
     if (volumePulse)
       volumePulse->active = false;
     if (pulseWindow && IsWindow(pulseWindow))
@@ -367,15 +477,67 @@ struct Runtime {
     auto frame = l2frame.get().try_as<C::ContentControl>();
     return !frame || frame.Content() == page;
   }
+  // VolumeMixerList is a UserControl. Its inner ListView otherwise realizes
+  // all audio session templates before the first LayoutUpdated, even when
+  // our mixer will be collapsed. Leave the header and model intact.
+  void DeferMixer(X::FrameworkElement const &mixer) {
+    if (busy || discovering)
+      return;
+    auto page = Parent(mixer);
+    while (page && Class(page) != L"ControlCenter.FullScreenPage")
+      page = Parent(page);
+    if (!page || !IsCurrentPage(page))
+      return;
+    for (auto const &item : pages)
+      if (item->Page() == page)
+        return;
+    if (OpenMixerExpanded())
+      return;
+    auto control = mixer.try_as<C::UserControl>();
+    auto content = control ? control.Content() : nullptr;
+    if (!content || !Named(content, L"MixerGroupTitle"))
+      return;
+    auto list = Find(content, [](auto const &item) {
+      return bool(item.template try_as<C::ListView>());
+    });
+    if (!list || list.Visibility() != X::Visibility::Visible)
+      return;
+    // On the first opening after enabling the mod, focus discovery comes
+    // later than measurement. Only watch a page already owned by L2Frame.
+    if (!l2frame.get()) {
+      auto frame = Parent(page);
+      while (frame && frame.Name() != L"L2Frame")
+        frame = Parent(frame);
+      auto host = frame.try_as<C::ContentControl>();
+      if (!host || host.Content() != page)
+        return;
+      WatchPage(page);
+      Wake();
+    }
+    for (auto &watch : pageWatches)
+      if (watch.page.get() == page && !watch.deferredAt) {
+        watch.deferredAt = GetTickCount64();
+        watch.deferredMixer = std::make_unique<Journal>();
+        watch.deferredMixer->Save(list, X::UIElement::VisibilityProperty());
+        list.Visibility(X::Visibility::Collapsed);
+        break;
+      }
+  }
   void PreparePage(X::FrameworkElement const &page) {
     for (auto const &item : pages)
       if (item->Page() == page) {
         item->BeforeRender();
         return;
       }
-    if (Retired(page) || (!page.IsLoaded() && !Parent(page)) || !Named(page, L"OutputGroupTitle"))
+    if (Retired(page) || (!page.IsLoaded() && !Parent(page)) ||
+        (!page.FindName(L"OutputGroupTitle") && !Named(page, L"OutputGroupTitle")))
       return;
     RetireOthers(page);
+    // Hand the original visibility/binding to SoundPage's normal journal.
+    // Both changes occur in the same layout callback, before the next measure.
+    for (auto &watch : pageWatches)
+      if (watch.page.get() == page)
+        watch.deferredMixer.reset();
     auto pulse = volumePulse;
     auto patch = std::make_unique<SoundPage>(page, window, lastAudio, [pulse] {
       if (pulse)
@@ -405,6 +567,10 @@ struct Runtime {
         if (opening || !presentedSound)
           ReportPresentation();
         PreparePage(page);
+        if (soundExit && page.IsLoaded() && GetForegroundWindow() == window) {
+          EndSoundExit();
+          CancelSoundDismiss();
+        }
       }
     } catch (...) {
       Wh_Log(L"Initial native layout: %08X", winrt::to_hresult());
@@ -700,9 +866,12 @@ struct Runtime {
       ReportPresentation();
       RetireQuick();
       ApplySettings();
-      for (auto &watch : pageWatches)
+      for (auto &watch : pageWatches) {
         if (watch.firstFrame && GetTickCount64() - watch.hiddenAt >= 400)
           watch.firstFrame.reset();
+        if (watch.deferredMixer && GetTickCount64() - watch.deferredAt >= 400)
+          watch.deferredMixer.reset();
+      }
       // Loading and layout events can temporarily detach the page or its
       // output heading while the frame still owns it. Preserve its controls
       // and handlers. RetireOthers handles replacement of the frame content.
@@ -747,6 +916,8 @@ struct Runtime {
            quickPages.size(), pages.size());
   }
   void Stop() {
+    EndSoundExit();
+    CancelSoundDismiss();
     StopExitWork();
     if (timer) {
       timer.Stop();

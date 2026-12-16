@@ -121,7 +121,21 @@ int main() {
                                std::pair{PanelPage::Quick, TrayPart::Quick}}) {
         if (ActiveButton(page) != own || ActionFor(own, page) != PanelAction::Dismiss)
           return 39;
+        TraySelection selection;
+        selection.Request(own, 100);
+        if (selection.Defer(PanelPage::Closed, 110))
+          return 63;
+        for (auto intermediate : {PanelPage::Quick, PanelPage::Other, PanelPage::Sound,
+                                  PanelPage::Network, PanelPage::Bluetooth})
+          if (ActiveButton(intermediate) != own && !selection.Defer(intermediate, 145))
+            return 64;
+        if (selection.Defer(page, 225) || selection.Defer(PanelPage::Network, 230) ||
+            selection.Defer(PanelPage::Quick, 240))
+          return 65;
         for (auto button : defaultOrder) {
+          if (selection.Request(button, 300, own) != (button != own) ||
+              selection.Request(button, 301, TrayPart::None))
+            return 72;
           if (ActionFor(button, PanelPage::Closed) != PanelAction::Open)
             return 40;
           if (button != own && ActionFor(button, page) !=
@@ -134,6 +148,61 @@ int main() {
           ActionFor(TrayPart::Quick, PanelPage::Other) != PanelAction::SwitchToQuick)
         return 42;
       std::puts("PASS: active tray button follows the page, repeated clicks dismiss, QS switches from L2");
+      std::puts("PASS: another tray button clears selection on press, same-button presses preserve it");
+      TraySelection selection;
+      selection.Request(TrayPart::Sound, 100);
+      selection.Request(TrayPart::Network, 130);
+      if (!selection.Defer(PanelPage::Sound, 170) || selection.Defer(PanelPage::Network, 185))
+        return 66;
+      selection.Request(TrayPart::Bluetooth, 200);
+      if (selection.Defer(PanelPage::Quick, 1400))
+        return 67;
+      selection.Request(TrayPart::Battery, 1500);
+      if (selection.Defer(PanelPage::Quick, 1510))
+        return 68;
+      std::puts("PASS: tray selection skips temporary pages, honors a newer request and expires");
+      for (auto page : {PanelPage::Sound, PanelPage::Network, PanelPage::Bluetooth, PanelPage::Quick}) {
+        selection.Request(ActiveButton(page), 100);
+        if (selection.Defer(page, 120))
+          return 69;
+        if (!selection.Request(TrayPart::Outside, 200, ActiveButton(page)))
+          return 73;
+        if (!selection.Defer(page, 210) || !selection.Defer(PanelPage::Other, 250) ||
+            !selection.Defer(PanelPage::Quick, 390) || selection.Defer(PanelPage::Closed, 410) ||
+            selection.Defer(PanelPage::Quick, 420))
+          return 70;
+        selection.Request(TrayPart::Outside, 500);
+        selection.Request(ActiveButton(page), 520);
+        if (selection.Defer(page, 540))
+          return 71;
+      }
+      std::puts("PASS: language dismisses all four tray pages without selecting the transient root");
+      selection.Request(TrayPart::Sound, 100);
+      if (!selection.Defer(PanelPage::Quick, 225))
+        return 74;
+      selection.Request(TrayPart::Outside, 260);
+      if (!selection.Defer(PanelPage::Closed, 282, false) ||
+          !selection.Defer(PanelPage::Sound, 340, false) ||
+          selection.Defer(PanelPage::Closed, 520, true) ||
+          selection.Defer(PanelPage::Sound, 580, false))
+        return 75;
+      std::puts("PASS: an interrupted Sound opening stays unselected until the window actually hides");
+      QuickReopen reopen;
+      reopen.Start(100);
+      if (!reopen.Supersede(148) || reopen.Arrived(PanelPage::Closed, 151) ||
+          !reopen.Arrived(PanelPage::Quick, 172) || reopen.Arrived(PanelPage::Quick, 174))
+        return 76;
+      reopen.Start(300);
+      if (reopen.Arrived(PanelPage::Quick, 325) || reopen.Supersede(330))
+        return 77;
+      reopen.Start(400);
+      if (!reopen.Supersede(410) || reopen.Arrived(PanelPage::Sound, 431) ||
+          reopen.Arrived(PanelPage::Quick, 453))
+        return 78;
+      reopen.Start(600);
+      if (reopen.Supersede(1100) || reopen.Arrived(PanelPage::Quick, 1150))
+        return 79;
+      std::puts("PASS: a new tray press supersedes only an in-flight Quick Settings reopen");
       for (auto page : {PanelPage::Network, PanelPage::Bluetooth, PanelPage::Sound,
                         PanelPage::Other, PanelPage::Quick, PanelPage::Closed}) {
         for (auto button : defaultOrder) {
@@ -164,6 +233,18 @@ int main() {
           return 43;
       }
       std::puts("PASS: taskbar hit targets exclude neighbors and share rounded boundaries at 100-200%");
+      for (auto dpi : {1., 1.25, 1.5, 1.75, 2.}) {
+        const auto bounds = SoundBounds(std::lround(1754.4 * dpi), 0,
+                                        std::lround(1786.4 * dpi), std::lround(48 * dpi));
+        for (long x = std::lround(1754.4 * dpi) - 1; x <= std::lround(1786.4 * dpi); ++x)
+          for (long y : {-1L, 0L, std::lround(48 * dpi) - 1, std::lround(48 * dpi)})
+            if (InSoundBounds(bounds, x, y) != InTrayButton(x, y, 1754.4, 0, 32, 48, dpi))
+              return 70;
+      }
+      if (InSoundBounds(0, 0, 0) || SoundBounds(-1, 0, 10, 10) || SoundBounds(0, 0, 65536, 10) ||
+          SoundBounds(1, 1, 1, 2) || !InSoundBounds(SoundBounds(0, 40000, 50, 40020), 30, 40008))
+        return 71;
+      std::puts("PASS: shared Sound bounds follow reordered buttons and reject malformed rectangles");
     }
     using Right = sound::SystemVolumeRight;
     auto defaults = sound::ParseSoundOptions(L"", L"", L"", L"");
@@ -482,6 +563,16 @@ int main() {
       return 9;
     }
     std::puts("PASS: Speaker glyph states distinguish zero volume from mute");
+    auto rest = [](float level, bool muted = false) {
+      return sound::VolumeRestMarker(sound::VolumeState(level, muted));
+    };
+    if (rest(.46f) != L"MuteToVolume_33_End" || rest(.46f, true) != L"Volume_01ToMute_End" ||
+        rest(0) != L"MuteToVolume_00_End" || rest(.33f) != L"MuteToVolume_01_End" ||
+        rest(.66f) != L"MuteToVolume_33_End" || rest(.67f) != L"MuteToVolume_66_End") {
+      std::puts("FAIL: Incorrect QA_Volume frame when Quick Settings reopens");
+      return 9;
+    }
+    std::puts("PASS: Quick Settings seeks the matching speaker frame on reopening");
     winrt::init_apartment();
     for (auto kind : {F::PropertyType::Int32, F::PropertyType::UInt32, F::PropertyType::Single,
                       F::PropertyType::Double}) {

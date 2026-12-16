@@ -8,6 +8,30 @@ inline bool IsControlCenterWindow(HWND window);
 inline UINT languageClickMessage = RegisterWindowMessageW(L"Windhawk.Refined.LanguageClick.1");
 inline UINT languageHoverMessage = RegisterWindowMessageW(L"Windhawk.Refined.LanguageHover.1");
 inline UINT languageDismissMessage = RegisterWindowMessageW(L"Shell_InputSwitch_Dismiss");
+inline UINT ringPressedMessage = RegisterWindowMessageW(L"HaloBattery.OneRing.Pressed.1");
+
+// One Ring is a separate child window. Check the actual press and hit
+// before treating it as a click outside the shell's tray flyouts.
+inline void HandleRingPress(HWND bar, HWND ring) {
+  POINT pt{};
+  if (stopping || updatingButtons || !splitBars || !ring ||
+      GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) >= 0 ||
+      !GetCursorPos(&pt) || WindowFromPoint(pt) != ring ||
+      FindWindowExW(bar, nullptr, L"HaloBattery.OneRing", nullptr) != ring)
+    return;
+  auto it = splitBars->find(bar);
+  if (it == splitBars->end())
+    return;
+  it->second->ReleaseNativeHighlights(TrayPart::Outside);
+  if (CurrentPanel(bar).window)
+    it->second->RequestSelection(TrayPart::Outside);
+  // The non-activating child can leave the overflow open behind its card.
+  // Give focus back to its own bar like a normal tray press. Never invoke
+  // the toggle here: the widget may already be dismissing it asynchronously.
+  auto foreground = GetForegroundWindow();
+  if (foreground && SplitTray::OverflowVisible(bar, foreground) && foreground == GetForegroundWindow())
+    SetForegroundWindow(bar);
+}
 
 // The input switcher doesn't take focus from Control Center. Its full-screen
 // dismiss surface also consumes the first press outside the language list.
@@ -132,12 +156,13 @@ inline void HandleLanguageClick(HWND taskbar, UINT_PTR id) {
   auto part = it->second->HitTest(click.point);
   if (part == TrayPart::None)
     return;
+  it->second->ReleaseNativeHighlights(part);
   if (part != TrayPart::Notifications &&
       GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) < 0) {
     CancelSoundTap();
     pendingQuick = {};
-    it->second->HoldLanguagePress(part, click.overlay);
-    DismissLanguageOnPress(click.overlay);
+    if (!it->second->HoldLanguagePress(part, click.overlay))
+      DismissLanguageOnPress(click.overlay);
     return;
   }
   ActivateFromLanguage(taskbar, *it->second, part);
@@ -332,7 +357,7 @@ inline HWND CurrentNotificationCenter(HWND bar) {
 }
 
 struct LanguageTap : SoundTap {
-  ULONGLONG notificationDeadline;
+  ULONGLONG deadline;
 };
 [[clang::no_destroy]] inline thread_local std::optional<LanguageTap> languageTap;
 inline void CancelLanguageTap() {
@@ -346,27 +371,37 @@ inline bool BeginLanguageTap(HWND bar, void *self, X::FrameworkElement const &ic
                              IInspectable const &sender, X::Input::TappedRoutedEventArgs const &args) {
   if (!bar || !splitBars || !splitBars->contains(bar))
     return false;
-  pendingQuick = {};
+  if (!pendingQuick.reopen.superseded)
+    pendingQuick = {};
   auto panel = CurrentPanel(bar).window;
+  auto foreground = GetForegroundWindow();
+  if (!panel && IsControlCenterWindow(foreground) && WindowShown(foreground) &&
+      MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) == MonitorFromWindow(bar, MONITOR_DEFAULTTONULL))
+    panel = foreground;
   bool notifications = !panel;
   if (notifications)
     panel = CurrentNotificationCenter(bar);
   if (!panel)
     return false;
+  if (!notifications)
+    RequestTraySelection(bar, TrayPart::Outside);
   // The language switcher uses WS_EX_NOACTIVATE. Settle focus on the taskbar
   // before the shell opens it, or a later focus change dismisses both panels.
   if (GetForegroundWindow() == panel)
     SetForegroundWindow(bar);
-  if (notifications ? !WindowShown(panel) : CurrentPanel(bar).window != panel)
+  // InputSwitch can open immediately once the taskbar has taken focus.
+  // Sending the root URI as well would let that later activation steal
+  // focus back during an in-flight transition to Sound.
+  if (!WindowShown(panel) || (!notifications && GetForegroundWindow() == bar))
     return false;
   auto now = GetTickCount64();
   auto token = SoundRequestToken(now, ++nextSoundTap);
   languageTap.emplace(LanguageTap{{bar, MonitorFromWindow(bar, MONITOR_DEFAULTTONULL), token, self,
                                    icon, sender, args, args.Handled(), panel},
-                                  notifications ? now + 900 : 0});
-  // Only Control Center sends trayPageMessage. For Notification Center, wait
-  // for the original window to hide or be cloaked, with the same timeout.
-  if (SetTimer(bar, token, notifications ? 16 : 900, nullptr) &&
+                                  now + 900});
+  // A page-change message can arrive before DWM cloaks the window. Keep
+  // the existing bounded visibility check alive until the actual hide.
+  if (SetTimer(bar, token, 16, nullptr) &&
       (notifications ? LaunchTrayUri(L"ms-actioncenter:") : ActivateTrayPart(TrayPart::Quick)))
     return true;
   CancelLanguageTap();
@@ -391,21 +426,36 @@ inline void WatchLanguagePanel(HWND taskbar, C::StackPanel const &panel, Journal
               args.GetCurrentPoint(nullptr).Properties().PointerUpdateKind() !=
                   winrt::Windows::UI::Input::PointerUpdateKind::LeftButtonPressed)
             return;
-          auto foreground = GetForegroundWindow();
-          // On the first open after enabling the mod the shell window can
-          // already be visible before the page has published its identity.
-          if (!foreground || !IsControlCenterWindow(foreground) ||
-              MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) !=
-                  MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL))
+          auto source = args.OriginalSource().try_as<X::FrameworkElement>();
+          if (!source || !splitBars)
             return;
-          for (auto node = args.OriginalSource().try_as<X::FrameworkElement>(); node; node = Parent(node)) {
-            if (Class(node) == L"SystemTray.IconView") {
-              if (IsLanguageIcon(node)) {
-                pendingQuick = {};
-                SetForegroundWindow(taskbar);
-              }
-              break;
-            }
+          CancelLanguageTap();
+          auto it = splitBars->find(taskbar);
+          if (it == splitBars->end())
+            return;
+          it->second->ReleaseNativeHighlights();
+          if (it->second->Contains(source))
+            return; // the split buttons handle their own press
+          auto foreground = GetForegroundWindow();
+          bool focused = IsControlCenterWindow(foreground) &&
+                         MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) ==
+                             MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL);
+          // During a fast switch the taskbar can already own focus while
+          // the outgoing panel is still visible on the same monitor.
+          bool reopening = pendingQuick.taskbar == taskbar && pendingQuick.reopen.Supersede(GetTickCount64());
+          if (!reopening)
+            pendingQuick = {};
+          if (!focused && !reopening && !CurrentPanel(taskbar).window)
+            return;
+          for (auto node = source; node; node = Parent(node)) {
+            auto type = Class(node);
+            if (type != L"SystemTray.IconView" && type != L"SystemTray.ChevronIconView" &&
+                type != L"SystemTray.OmniButton")
+              continue;
+            it->second->RequestSelection(TrayPart::Outside);
+            if (focused && (reopening || (type == L"SystemTray.IconView" && IsLanguageIcon(node))))
+              SetForegroundWindow(taskbar);
+            break;
           }
         } catch (...) {
           Wh_Log(L"Input switcher press: %08X", winrt::to_hresult());

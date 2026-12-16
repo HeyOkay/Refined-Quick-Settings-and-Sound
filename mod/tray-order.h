@@ -2,13 +2,32 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace native::tray {
 // Stable IDs for Windhawk storage, independent of display names and locale.
 // Keep the battery's position even on a taskbar where it is currently absent.
-enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications, Overflow };
+enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications, Overflow, Outside };
 enum class PanelPage { Closed, Quick, Bluetooth, Network, Sound, Other };
 enum class PanelAction { Open, Dismiss, SwitchToQuick };
+
+// The shell opens Quick Settings asynchronously after dismissing an L2.
+// A newer tray press can land in the gap between the two windows.
+struct QuickReopen {
+  uint64_t deadline = 0;
+  bool superseded = false;
+
+  bool Active(uint64_t now) const { return deadline && now < deadline; }
+  void Start(uint64_t now) { deadline = now + 450; superseded = false; }
+  bool Supersede(uint64_t now) { return superseded = Active(now); }
+  bool Arrived(PanelPage page, uint64_t now) {
+    if (page == PanelPage::Closed)
+      return false;
+    bool dismiss = page == PanelPage::Quick && superseded && Active(now);
+    *this = {};
+    return dismiss;
+  }
+};
 
 // Resolve a pixel against the same rounded edges used by the taskbar island.
 // Adjacent buttons share an edge even at fractional display scales.
@@ -16,6 +35,18 @@ inline bool InTrayButton(double x, double y, double left, double top,
                          double width, double height, double scale) {
   return scale > 0 && x >= std::round(left * scale) && x < std::round((left + width) * scale) &&
          y >= std::round(top * scale) && y < std::round((top + height) * scale);
+}
+
+// Coordinates relative to the owning taskbar. Publish one value, never a
+// pointer or a partially updated rectangle across processes.
+inline uint64_t SoundBounds(long left, long top, long right, long bottom) {
+  if (left < 0 || top < 0 || right <= left || bottom <= top || right > 65535 || bottom > 65535)
+    return 0;
+  return uint64_t(left) | (uint64_t(top) << 16) | (uint64_t(right) << 32) | (uint64_t(bottom) << 48);
+}
+inline bool InSoundBounds(uint64_t bounds, long x, long y) {
+  return x >= long(bounds & 0xffff) && x < long((bounds >> 32) & 0xffff) &&
+         y >= long((bounds >> 16) & 0xffff) && y < long(bounds >> 48);
 }
 
 inline TrayPart ActiveButton(PanelPage page) {
@@ -36,6 +67,36 @@ inline PanelAction ActionFor(TrayPart part, PanelPage page) {
     return PanelAction::Dismiss;
   return PanelAction::Open;
 }
+
+// ShellHost can report the root or the outgoing page while opening a
+// subpage. Filter only the checked visual, never the page used for taps.
+struct TraySelection {
+  TrayPart requested = TrayPart::None;
+  uint64_t until = 0;
+
+  // Return whether the outgoing checked visual should start fading now.
+  // A repeat press keeps its current hover and dismissal behavior.
+  bool Request(TrayPart part, uint64_t now, TrayPart checked = TrayPart::None) {
+    requested = part == TrayPart::Battery ? TrayPart::None : part;
+    until = now + 1200;
+    return checked != TrayPart::None && part != checked;
+  }
+  bool Defer(PanelPage page, uint64_t now, bool hidden = true) {
+    // A missing page during navigation isn't a dismissal. Keep ignoring
+    // late pages until the Control Center window itself is hidden.
+    if (requested == TrayPart::Outside && page == PanelPage::Closed) {
+      if (!hidden && now < until)
+        return true;
+      requested = TrayPart::None;
+    }
+    if (requested == TrayPart::None || page == PanelPage::Closed)
+      return false;
+    if (now < until && ActiveButton(page) != requested)
+      return true;
+    requested = TrayPart::None;
+    return false;
+  }
+};
 
 // Closing an L2 flyout can briefly expose Quick Settings. Only the page
 // selected when the press began can turn that press into a dismissal.

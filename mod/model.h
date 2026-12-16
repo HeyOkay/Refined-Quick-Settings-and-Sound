@@ -120,6 +120,13 @@ inline double EndpointVolumePercent(float value, bool muted) {
 inline int VolumeIcon(float value, bool mute) {
   return mute ? -1 : value <= 0 ? 0 : value <= .33f ? 1 : value <= .66f ? 2 : 3;
 }
+inline PCWSTR VolumeState(float value, bool muted) {
+  constexpr PCWSTR names[] = {L"Mute", L"Volume_00", L"Volume_01", L"Volume_33", L"Volume_66"};
+  return names[VolumeIcon(value, muted) + 1];
+}
+inline std::wstring VolumeRestMarker(std::wstring const &state) {
+  return state == L"Mute" ? L"Volume_01ToMute_End" : L"MuteTo" + state + L"_End";
+}
 struct SavedVolume {
   float last = .5f;
   void Observe(float value, bool) {

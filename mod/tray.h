@@ -995,6 +995,14 @@ inline std::mutex pulsesMutex;
 inline std::map<HWND, std::shared_ptr<VolumePulse>> pulses;
 inline void RetrySoundTap();
 inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l, DWORD_PTR) {
+  if (ringPressedMessage && message == ringPressedMessage) {
+    try {
+      HandleRingPress(window, reinterpret_cast<HWND>(w));
+    } catch (...) {
+      Wh_Log(L"Tray widget press: %08X", winrt::to_hresult());
+    }
+    return 0;
+  }
   if (message == WM_TIMER && !updatingButtons && splitBars) {
     auto it = splitBars->find(window);
     if (it != splitBars->end() && it->second->Holding(w)) {
@@ -1017,14 +1025,14 @@ inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l
     return 0;
   }
   if (message == WM_TIMER && languageTap && languageTap->taskbar == window && languageTap->token == w) {
-    if (!stopping && !updatingButtons && GetTickCount64() < languageTap->notificationDeadline &&
+    if (!stopping && !updatingButtons && GetTickCount64() < languageTap->deadline &&
         !(GetAsyncKeyState(VK_ESCAPE) & 0x8000)) {
       auto panel = languageTap->foreground;
       if (!WindowShown(panel))
         try {
           FinishLanguageTap(window, panel);
         } catch (...) {
-          Wh_Log(L"Input switcher after notifications: %08X", winrt::to_hresult());
+          Wh_Log(L"Input switcher after dismissal: %08X", winrt::to_hresult());
         }
     } else {
       CancelLanguageTap();
@@ -1448,6 +1456,8 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
 }
 inline void FinishLanguageTap(HWND bar, HWND panel) {
   if (!languageTap || languageTap->taskbar != bar || languageTap->foreground != panel)
+    return;
+  if (WindowShown(panel))
     return;
   auto tap = std::move(*languageTap);
   languageTap.reset();

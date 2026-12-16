@@ -39,7 +39,10 @@ struct AppRow {
   double wheelTarget = NAN;
   ULONGLONG wheelAt = 0;
 };
-inline bool soundOpenedOnce = false;
+inline thread_local bool soundOpenedOnce = false;
+inline bool OpenMixerExpanded() {
+  return soundOpenedOnce && Wh_GetIntValue(L"nativeMixerExpanded", 1) != 0;
+}
 class SoundPage {
   X::FrameworkElement page_{nullptr}, frame_{nullptr};
   Journal journal_;
@@ -577,6 +580,14 @@ class SoundPage {
       return part;
     return Named(page_, name);
   }
+  // Walk only the two controls' ancestor chains. A subtree search also
+  // visits every device and app row during the first arrange.
+  static bool ContainsControl(X::DependencyObject const &root, X::DependencyObject child) {
+    for (; child; child = M::VisualTreeHelper::GetParent(child))
+      if (root == child)
+        return true;
+    return false;
+  }
   void ResizeNative() {
     if (!frame_ || !footerBorder_)
       return;
@@ -957,8 +968,7 @@ class SoundPage {
       pendingInput_ = 0;
     }
   }
-  void Mixer() {
-    auto title = PagePart(L"MixerGroupTitle").as<C::TextBlock>();
+  void Mixer(C::TextBlock const &title) {
     auto header = Parent(title).as<C::Panel>();
     uint32_t index;
     if (!header.Children().IndexOf(title, index))
@@ -1045,11 +1055,19 @@ class SoundPage {
     // First Sound page in this shell process opens with VM collapsed: the shell
     // loads mixer rows last and asynchronously. The saved state is not changed
     // and applies from the next opening; a click saves the new state as usual.
-    expanded_ = soundOpenedOnce && Wh_GetIntValue(L"nativeMixerExpanded", 1) != 0;
+    expanded_ = OpenMixerExpanded();
     soundOpenedOnce = true;
     ApplyExpanded(false);
+    auto pressed = P::ButtonBase::IsPressedProperty();
+    auto token = mixerButton_.RegisterPropertyChangedCallback(
+        pressed, [this](auto &&, auto &&) { PrepareMixerPress(); });
+    revoke_.push_back([button = mixerButton_, pressed, token] {
+      button.UnregisterPropertyChangedCallback(pressed, token);
+    });
     Keep(mixerButton_.Click(winrt::auto_revoke, [this](auto &&, auto &&) {
       expanded_ = !expanded_;
+      if (expanded_)
+        rowsDirty_ = true;
       Wh_SetIntValue(L"nativeMixerExpanded", expanded_);
       ApplyExpanded(true);
     }));
@@ -1077,7 +1095,40 @@ class SoundPage {
       // SystemSettings_Audio_MixerLink uses the Segoe Fluent Volume3 glyph.
       mixerSettings_.Content(SymbolGlyph(page_, 0xe995));
   }
+  float MixerWidth() const {
+    // A list deferred from the first measure has no ActualWidth yet.
+    const double width = mixerList_.ActualWidth();
+    return float(width > 0 ? width : std::max(1., page_.ActualWidth()));
+  }
+  Journal mixerPress_;
+  void PrepareMixerPress() noexcept {
+    mixerPress_.Restore();
+    try {
+      if (restoring_ || !prepared_ || expanded_ || !mixerButton_.IsPressed() ||
+          mixerList_.Visibility() != X::Visibility::Collapsed ||
+          !mixerList_.Items().Size() || mixerList_.ContainerFromIndex(0))
+        return;
+      // Allow XAML to realize the list during the press, without allocating
+      // space for it. A release or cancellation restores the collapsed state.
+      mixerPress_.Save(mixerList_, X::UIElement::VisibilityProperty());
+      mixerPress_.Save(mixerList_, X::FrameworkElement::HeightProperty());
+      mixerPress_.Save(mixerList_, X::FrameworkElement::MarginProperty());
+      mixerPress_.Save(mixerList_, X::UIElement::OpacityProperty());
+      mixerPress_.Save(mixerList_, X::UIElement::IsHitTestVisibleProperty());
+      mixerList_.IsHitTestVisible(false);
+      mixerList_.Opacity(0);
+      // The virtualizing panel needs a nonempty viewport. Compensate its
+      // height in the zero-margin stack so the visible footer stays put.
+      double height = std::min(PanelCap(), 38. * mixerList_.Items().Size());
+      mixerList_.Margin({0, 0, 0, -height});
+      mixerList_.Height(height);
+      mixerList_.Visibility(X::Visibility::Visible);
+    } catch (...) {
+      mixerPress_.Restore();
+    }
+  }
   void ApplyExpanded(bool animate) {
+    mixerPress_.Restore();
     if (holding_) {
       holding_ = false;
       openHold_ = openRebuilt_ = false;
@@ -1113,14 +1164,15 @@ class SoundPage {
     from_ = mixerList_.Visibility() == X::Visibility::Visible ? mixerList_.ActualHeight() : 0;
     mixerList_.Visibility(X::Visibility::Visible);
     mixerList_.Height(NAN);
-    mixerList_.Measure({float(std::max(1., mixerList_.ActualWidth())), INFINITY});
+    const float width = MixerWidth();
+    mixerList_.Measure({width, INFINITY});
     // Rows realized by this measure (first expansion after a collapsed opening)
     // get hidden apps and 38 DIP heights before the target height is taken.
     if (expanded_)
       try {
         PrepareMixerRows();
         AlignTextBaselines();
-        mixerList_.Measure({float(std::max(1., mixerList_.ActualWidth())), INFINITY});
+        mixerList_.Measure({width, INFINITY});
       } catch (...) {
         Wh_Log(L"ExpandPrepareError %08X", winrt::to_hresult());
       }
@@ -1270,6 +1322,11 @@ class SoundPage {
   void PrepareMixerRows() {
     SliderGeometry(master_);
     SliderGeometry(microphone_);
+    if (!expanded_ && mixerList_.Visibility() == X::Visibility::Collapsed) {
+      AlignRows();
+      rowsDirty_ = pendingRows_ = false;
+      return;
+    }
     auto style = Resource(page_, L"HeaderIconSliderStyle").try_as<X::Style>();
     std::vector<C::Slider> found;
     Find(mixerList_, [&](auto const &e) {
@@ -1544,13 +1601,9 @@ class SoundPage {
       C::ToolTipService::SetToolTip(microphoneMute_, winrt::box_value(name));
     }
   }
-  void Master(C::ItemsControl const &oldFooter, X::Style const &sliderStyle) {
+  void Master(X::Style const &sliderStyle) {
     // Keep the actual Footer and its native group/border visible. The shell uses
     // that slot when measuring the advanced page; a sibling is not equivalent.
-    footerBorder_ = Find(oldFooter, [](auto const &e) {
-                      auto border = e.template try_as<C::Border>();
-                      return border && border.BorderThickness().Top > 0;
-                    }).as<C::Border>();
     // The SV/VM divider in the colour of the Quick Settings block divider.
     {
       journal_.Save(footerBorder_, C::Border::BorderBrushProperty());
@@ -1656,7 +1709,7 @@ class SoundPage {
     C::Grid grid{nullptr};
     for (auto ancestor = Parent(footerBorder_); ancestor; ancestor = Parent(ancestor)) {
       if (auto candidate = ancestor.try_as<C::Grid>();
-          candidate && Find(candidate, [&](auto const &element) { return element == headerBack_; })) {
+          candidate && ContainsControl(candidate, headerBack_)) {
         grid = candidate;
         break;
       }
@@ -1861,11 +1914,11 @@ public:
     mixerList_ = Find(mixerRoot, [](auto const &e) {
                    return bool(e.template try_as<C::ListView>());
                  }).try_as<C::ListView>();
-    if (!spatial || !mixerList_ || !Parent(output).try_as<C::StackPanel>() ||
-        !Find(oldFooter, [](auto const &e) {
-          auto border = e.template try_as<C::Border>();
-          return border && border.BorderThickness().Top > 0;
-        }))
+    footerBorder_ = Find(oldFooter, [](auto const &e) {
+      auto border = e.template try_as<C::Border>();
+      return border && border.BorderThickness().Top > 0;
+    }).try_as<C::Border>();
+    if (!spatial || !mixerList_ || !Parent(output).try_as<C::StackPanel>() || !footerBorder_)
       return false;
     // Overlap endpoint discovery with construction of the XAML controls.
     audio_.Start(volumeChanged_, settings_.sound.microphoneAuto);
@@ -1873,9 +1926,9 @@ public:
       pickerBase_ = original.BasedOn();
     for (auto heading : {outputTitle, spatialTitle, mixer})
       NormalizeGroup(heading);
-    for (auto name : {L"PageTitleText", L"PageTitle"})
-      if (!pageTitle_)
-        pageTitle_ = PagePart(name).try_as<C::TextBlock>();
+    auto titleText = PagePart(L"PageTitleText").try_as<C::TextBlock>();
+    auto title = PagePart(L"PageTitle").try_as<C::TextBlock>();
+    pageTitle_ = titleText ? titleText : title;
     for (auto heading : {outputTitle, spatialTitle}) {
       journal_.Save(heading, X::FrameworkElement::MarginProperty());
       heading.Margin({20, 10, 20, HeadingBottom()});
@@ -1888,14 +1941,15 @@ public:
     spatialPicker_ = MenuFor(MenuKind::Spatial)->button;
     // Hide the dedicated group along with its margins and separator.
     for (auto group = Parent(spatialTitle); group && group != page_; group = Parent(group)) {
-      if (Find(group, [&](auto const &e) { return e == outputTitle || e == mixer || e == inputBlock_; }))
+      if (ContainsControl(group, outputTitle) || ContainsControl(group, mixer) ||
+          ContainsControl(group, inputBlock_))
         break;
-      if (Find(group, [&](auto const &e) { return e == spatialPicker_; }))
+      if (ContainsControl(group, spatialPicker_))
         spatialSection_ = group;
     }
     ApplySpatialVisibility();
-    Mixer();
-    Master(oldFooter, style);
+    Mixer(mixer.as<C::TextBlock>());
+    Master(style);
     if (auto back = PagePart(L"BackButton").try_as<C::Button>()) {
       headerBack_ = back;
       Set(back, X::FrameworkElement::WidthProperty(), winrt::box_value(32.));
@@ -2002,8 +2056,8 @@ public:
     if (headerBack_)
       PrepareSettingsHeader();
     PositionSoundSettings();
-    for (auto name : {L"PageTitleText", L"PageTitle"})
-      if (auto t = PagePart(name).try_as<C::TextBlock>()) {
+    for (auto const &t : {titleText, title})
+      if (t) {
         journal_.Save(t, C::TextBlock::TextProperty());
         t.Text(sound::Text(L"Sound", L"Звук", L"Sonido", L"Sound", L"Som", L"声音"));
         TextLine(t, 19.6);
@@ -2883,6 +2937,7 @@ public:
       } catch (...) {
       }
     revoke_.clear();
+    mixerPress_.Restore();
     journal_.Restore();
     frameJournal_.Restore();
     rows_.clear();
@@ -2897,6 +2952,7 @@ public:
     if (restoring_)
       return;
     restoring_ = true;
+    mixerPress_.Restore();
     commandJournal_.Restore();
     CancelExitWork(page_);
     if (gate_) {

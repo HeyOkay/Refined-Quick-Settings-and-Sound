@@ -79,6 +79,7 @@ inline UINT volumePulseMessage = RegisterWindowMessageW(L"Windhawk.NativeSound.V
 inline UINT soundShownMessage = RegisterWindowMessageW(L"Windhawk.NativeSound.SoundShown.1");
 inline UINT trayPageMessage = RegisterWindowMessageW(L"Windhawk.Refined.TrayPage.1");
 inline constexpr WCHAR trayPageProperty[] = L"Windhawk.Refined.TrayPage.1";
+inline constexpr WCHAR traySoundBounds[] = L"Windhawk.Refined.SoundHit.1";
 inline constexpr WCHAR soundRequestProperty[] = L"Windhawk.NativeSound.SoundRequest.1";
 inline constexpr WCHAR soundPageProperty[] = L"Windhawk.NativeSound.SoundPage.1";
 inline constexpr UINT_PTR SoundRequestToken(ULONGLONG now, UINT_PTR sequence) {
