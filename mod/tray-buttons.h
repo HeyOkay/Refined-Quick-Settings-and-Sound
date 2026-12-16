@@ -200,8 +200,8 @@ class SplitTray {
   double slot_ = 32;
   bool vertical_ = false;
   double scale_ = 1.;
-  winrt::weak_ref<C::Control> notificationButton_;
-  bool notificationHover_ = false;
+  winrt::weak_ref<C::Control> notificationButton_, overflowButton_;
+  TrayPart nativeHover_ = TrayPart::None;
   std::shared_ptr<bool> changed_ = std::make_shared<bool>(false);
 
   C::ItemsControl Button(TrayPart part, PCWSTR name) {
@@ -327,16 +327,61 @@ public:
     strip_->SetActive(ActiveButton(current.page));
   }
   void ReloadOrder() { strip_->Reload(); }
+  // Explorer can rebuild the icon stack independently of the split buttons.
+  // Only reserve a chevron for which the shell provides a native action.
+  static auto OverflowAction(C::Control const &button) {
+    auto peer = X::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(button);
+    return peer.try_as<X::Automation::Provider::IInvokeProvider>();
+  }
+  void PrepareOverflow() {
+    overflowButton_ = nullptr;
+    try {
+      auto stack = Named(panel_, L"NotifyIconStack");
+      if (!stack || !stack.IsLoaded() || stack.Visibility() != X::Visibility::Visible)
+        return;
+      auto element = tray::Find(stack, [](auto const &e) {
+        return Class(e) == L"SystemTray.ChevronIconView";
+      });
+      if (auto button = element.try_as<C::Control>();
+          button && button.IsLoaded() && button.IsEnabled() && button.IsHitTestVisible() &&
+          OverflowAction(button))
+        overflowButton_ = winrt::make_weak(button);
+    } catch (...) {
+      // Leave native input untouched on taskbars without this provider.
+    }
+  }
+  void OpenOverflow() const {
+    auto button = overflowButton_.get();
+    if (!button || !button.IsLoaded() || !button.IsEnabled())
+      return;
+    for (HWND window = nullptr;
+         (window = FindWindowExW(nullptr, window, L"TopLevelWindowForOverflowXamlIsland", nullptr));) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(window, &pid);
+      if (pid == GetCurrentProcessId() && WindowShown(window) &&
+          MonitorFromWindow(window, MONITOR_DEFAULTTONULL) ==
+              MonitorFromWindow(strip_->Taskbar(), MONITOR_DEFAULTTONULL))
+        return;
+    }
+    if (auto action = OverflowAction(button))
+      action.Invoke();
+  }
   TrayPart HitTest(POINT screen) const {
     auto part = strip_->HitTest(screen);
-    RECT rect{};
-    if (part == TrayPart::None && ScreenBounds(rect, true) && PtInRect(&rect, screen))
-      return TrayPart::Notifications;
-    return part;
+    if (part != TrayPart::None)
+      return part;
+    for (auto target : {TrayPart::Notifications, TrayPart::Overflow}) {
+      RECT rect{};
+      if (ScreenBounds(rect, target) && PtInRect(&rect, screen))
+        return target;
+    }
+    return TrayPart::None;
   }
-  bool ScreenBounds(RECT &rect, bool notifications = false) const {
+  bool ScreenBounds(RECT &rect, TrayPart target) const {
     X::FrameworkElement grid{nullptr};
-    if (notifications)
+    if (target == TrayPart::Overflow)
+      grid = overflowButton_.get();
+    else if (target == TrayPart::Notifications)
       grid = notificationButton_.get();
     else
       grid = strip_->Grid();
@@ -354,13 +399,19 @@ public:
     return !IsRectEmpty(&rect);
   }
   void SetLanguageHover(TrayPart part) {
-    bool over = part == TrayPart::Notifications;
-    strip_->SetLanguageHover(over ? TrayPart::None : part);
-    if (over == notificationHover_)
+    bool native = part == TrayPart::Notifications || part == TrayPart::Overflow;
+    strip_->SetLanguageHover(native ? TrayPart::None : part);
+    auto next = native ? part : TrayPart::None;
+    if (next == nativeHover_)
       return;
-    notificationHover_ = over;
-    if (auto button = notificationButton_.get(); button && button.IsLoaded() && button.IsEnabled())
-      X::VisualStateManager::GoToState(button, over ? L"PointerOver" : L"Normal", true);
+    auto prev = std::exchange(nativeHover_, next);
+    for (auto target : {prev, next}) {
+      if (target == TrayPart::None)
+        continue;
+      auto button = target == TrayPart::Overflow ? overflowButton_.get() : notificationButton_.get();
+      if (button && button.IsLoaded() && button.IsEnabled())
+        X::VisualStateManager::GoToState(button, target == next ? L"PointerOver" : L"Normal", true);
+    }
   }
   bool SuppressClick(X::FrameworkElement const &icon) const {
     if (strip_->SuppressClick())
@@ -437,7 +488,7 @@ public:
   }
 
   ~SplitTray() {
-    if (notificationHover_)
+    if (nativeHover_ != TrayPart::None)
       try { SetLanguageHover(TrayPart::None); } catch (...) {}
     if (pendingQuick.taskbar == strip_->Taskbar())
       pendingQuick = {};

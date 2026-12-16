@@ -6,7 +6,7 @@
 namespace native::tray {
 // Stable IDs for Windhawk storage, independent of display names and locale.
 // Keep the battery's position even on a taskbar where it is currently absent.
-enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications };
+enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications, Overflow };
 enum class PanelPage { Closed, Quick, Bluetooth, Network, Sound, Other };
 enum class PanelAction { Open, Dismiss, SwitchToQuick };
 

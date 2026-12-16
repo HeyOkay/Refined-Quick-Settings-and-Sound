@@ -94,6 +94,11 @@ inline void HandleLanguageClick(HWND taskbar, UINT_PTR id) {
   if (part == TrayPart::None)
     return;
   CancelSoundTap();
+  if (part == TrayPart::Overflow) {
+    pendingQuick = {};
+    it->second->OpenOverflow();
+    return;
+  }
   if (part == TrayPart::Notifications) {
     pendingQuick = {};
     LaunchTrayUri(L"ms-actioncenter:");
@@ -217,13 +222,14 @@ inline void ExcludeTaskbars(HWND window) {
       OffsetRect(&hit, -bounds.left, -bounds.top);
       if (!SetRectRgn(cut.get(), hit.left, hit.top, hit.right, hit.bottom))
         return;
-      // The shell can cancel the first XAML tap on these two controls while
+      // The shell can cancel the first XAML tap on these controls while
       // dismissing InputSwitch. All other taskbar elements retain native input.
       if (splitBars && !updatingButtons) {
         if (auto it = splitBars->find(bar); it != splitBars->end()) {
-          for (bool notifications : {false, true}) {
+          it->second->PrepareOverflow();
+          for (auto target : {TrayPart::Combined, TrayPart::Notifications, TrayPart::Overflow}) {
             RECT keep{};
-            if (!it->second->ScreenBounds(keep, notifications))
+            if (!it->second->ScreenBounds(keep, target))
               continue;
             OffsetRect(&keep, -bounds.left, -bounds.top);
             LanguageRegion strip(CreateRectRgnIndirect(&keep), DeleteObject);
