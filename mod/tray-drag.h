@@ -5,6 +5,30 @@ namespace native::tray {
 inline UINT trayButtonsMessage = RegisterWindowMessageW(L"Windhawk.Refined.TrayButtons.1");
 inline constexpr PCWSTR buttonOrderKey = L"trayButtonOrder";
 
+// OmniButton resets to Normal when a flyout closes, even if the pointer
+// hasn't moved. Only restore hover when the taskbar actually owns the hit.
+inline bool TrayPointerOver(HWND bar, X::FrameworkElement const &button) {
+  POINT pt{};
+  if (!button.IsLoaded() || !GetCursorPos(&pt) ||
+      GetAncestor(WindowFromPoint(pt), GA_ROOT) != bar || !ScreenToClient(bar, &pt))
+    return false;
+  auto root = button.XamlRoot();
+  if (!root)
+    return false;
+  auto p = button.TransformToVisual(nullptr).TransformPoint({0, 0});
+  return InTrayButton(pt.x, pt.y, p.X, p.Y, button.ActualWidth(), button.ActualHeight(),
+                      root.RasterizationScale());
+}
+
+inline X::VisualStateGroup TrayStates(C::Control const &button) {
+  if (M::VisualTreeHelper::GetChildrenCount(button))
+    if (auto root = M::VisualTreeHelper::GetChild(button, 0).try_as<X::FrameworkElement>())
+      for (auto const &group : X::VisualStateManager::GetVisualStateGroups(root))
+        if (group.Name() == L"CommonStates")
+          return group;
+  return nullptr;
+}
+
 // Keep each live OmniButton in the same XAML tree throughout a drag. During
 // preview only translations change. A successful drop updates the grid once.
 class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
@@ -27,6 +51,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   uint32_t pointer_ = 0;
   ULONGLONG suppressUntil_ = 0;
   ULONGLONG releasedAt_ = 0;
+  bool dismissedOnPress_ = false;
   winrt::event_token frame_{};
   Journal handlers_;
   TrayPart active_ = TrayPart::None;
@@ -42,9 +67,11 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     auto name = state.Name();
     bool active = active_ == part;
     PCWSTR target = nullptr;
-    if (name == L"Normal" || name == L"Checked")
-      target = active ? L"Checked" : L"Normal";
-    else if (name == L"PointerOver" || name == L"CheckedPointerOver")
+    if (name == L"Normal" || name == L"Checked") {
+      bool over = !drag_.active && button.IsEnabled() && TrayPointerOver(taskbar_, button);
+      target = active ? (over ? L"CheckedPointerOver" : L"Checked")
+                      : (over ? L"PointerOver" : L"Normal");
+    } else if (name == L"PointerOver" || name == L"CheckedPointerOver")
       target = active ? L"CheckedPointerOver" : L"PointerOver";
     else if (name == L"Pressed" || name == L"CheckedPressed")
       target = active ? L"CheckedPressed" : L"Pressed";
@@ -54,17 +81,9 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   void BindStates() {
     stateHandlers_.Restore();
     for (auto &cell : cells_) {
-      cell.states = nullptr;
       auto button = cell.button;
-      if (!M::VisualTreeHelper::GetChildrenCount(button))
-        continue;
-      auto root = M::VisualTreeHelper::GetChild(button, 0).try_as<X::FrameworkElement>();
-      if (!root)
-        continue;
-      for (auto const &group : X::VisualStateManager::GetVisualStateGroups(root)) {
-        if (group.Name() != L"CommonStates")
-          continue;
-        cell.states = group;
+      cell.states = TrayStates(button);
+      if (auto group = cell.states) {
         auto token = group.CurrentStateChanged(
             [weak = weak_from_this(), part = cell.part](auto const &, auto const &) {
               try {
@@ -78,7 +97,6 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
             });
         stateHandlers_.undo.push_back([group, token] { group.CurrentStateChanged(token); });
         SyncState(cell.part, button, group);
-        break;
       }
     }
   }
@@ -130,6 +148,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (drag_.active)
       suppressUntil_ = GetTickCount64() + 250;
     drag_ = {};
+    dismissedOnPress_ = false;
     lifted_ = TrayPart::None;
     StopFrames();
     for (auto &cell : cells_)
@@ -170,6 +189,8 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
 
   void Finish(bool drop) {
     auto drag = std::exchange(drag_, {});
+    if (std::exchange(dismissedOnPress_, false) && drop)
+      suppressUntil_ = GetTickCount64() + 250;
     if (drag.active) {
       suppressUntil_ = GetTickCount64() + 250;
       if (drop && drag.source != drag.target) {
@@ -212,6 +233,7 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   }
 
   void Start(int slot, double axis, uint32_t pointer) {
+    dismissedOnPress_ = false;
     drag_ = {slot, slot, axis};
     pointer_ = pointer;
     releasedAt_ = 0;
@@ -295,6 +317,10 @@ public:
     if (active_ == part)
       return;
     auto old = std::exchange(active_, part);
+    // A held press can dismiss the flyout on focus loss before Click/Tapped.
+    // Don't reopen it on release.
+    if (drag_.source >= 0 && !drag_.active && cells_[drag_.source].part == old)
+      dismissedOnPress_ = true;
     for (auto const &cell : cells_)
       if (cell.states && (cell.part == old || cell.part == part))
         SyncState(cell.part, cell.button, cell.states);
@@ -314,7 +340,9 @@ public:
       X::VisualStateManager::GoToState(cell.button, target, true);
     }
   }
-  bool SuppressClick() const { return drag_.active || GetTickCount64() < suppressUntil_; }
+  bool SuppressClick() const {
+    return drag_.active || dismissedOnPress_ || GetTickCount64() < suppressUntil_;
+  }
   C::Grid Grid() const { return grid_; }
 
   void Add(TrayPart part, C::ItemsControl const &button) {

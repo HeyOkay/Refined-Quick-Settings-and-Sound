@@ -300,6 +300,25 @@ class SplitTray {
     ShortcutTip(button, label, sample);
     glyph.IsHitTestVisible(false);
     button.Content(glyph);
+    // The inner Button handles the press before OmniButton sees it.
+    // Forward its state, including capture loss and keyboard activation.
+    auto pressed = P::ButtonBase::IsPressedProperty();
+    auto watch = button.RegisterPropertyChangedCallback(
+        pressed, [weak = winrt::make_weak(host)](auto const &sender, auto const &) {
+          try {
+            if (auto outer = weak.get(); outer && !stopping) {
+              auto inner = sender.template as<C::Button>();
+              bool down = inner.IsPressed();
+              // OmniButton shades the background. Native IconView separately
+              // dims its content, which these two shortcuts supply themselves.
+              inner.Opacity(down ? .81 : 1.);
+              X::VisualStateManager::GoToState(outer, down ? L"Pressed" : L"Normal", true);
+            }
+          } catch (...) {
+            Wh_Log(L"Tray shortcut press: %08X", winrt::to_hresult());
+          }
+        });
+    changes_.undo.push_back([button, pressed, watch] { button.UnregisterPropertyChangedCallback(pressed, watch); });
     auto token = button.Click([part, weak = std::weak_ptr(strip_)](auto const &, auto const &) {
       try {
         auto strip = weak.lock();
@@ -445,6 +464,21 @@ public:
     for (auto const &child : panel.Children())
       if (auto control = child.try_as<C::Control>(); control && control.Name() == L"NotificationCenterButton") {
         notificationButton_ = winrt::make_weak(control);
+        if (auto group = TrayStates(control)) {
+          auto token = group.CurrentStateChanged(
+              [taskbar, weak = notificationButton_](auto const &, X::VisualStateChangedEventArgs const &args) {
+                try {
+                  auto state = args.NewState();
+                  if (stopping || !state || state.Name() != L"Normal")
+                    return;
+                  if (auto button = weak.get(); button && button.IsEnabled() && TrayPointerOver(taskbar, button))
+                    X::VisualStateManager::GoToState(button, L"PointerOver", true);
+                } catch (...) {
+                  Wh_Log(L"Notification hover: %08X", winrt::to_hresult());
+                }
+              });
+          changes_.undo.push_back([group, token] { group.CurrentStateChanged(token); });
+        }
         break;
       }
     vertical_ = panel.Orientation() == C::Orientation::Vertical;
