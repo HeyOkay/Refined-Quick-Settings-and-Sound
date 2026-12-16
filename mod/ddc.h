@@ -3,6 +3,7 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <vector>
 #include <algorithm>
@@ -66,6 +67,7 @@ private:
     bool known = false;
   };
   std::mutex lock_;
+  std::function<void()> notify_;
   std::condition_variable wake_;
   std::thread worker_;
   bool stop_ = false;
@@ -155,11 +157,17 @@ private:
     return result;
   }
   void Publish(Result result, LONG writeError = ERROR_SUCCESS) {
-    std::lock_guard guard(lock_);
-    result.revision = result_.revision + 1;
-    if (writeError)
-      result.error = int(writeError);
-    result_ = result;
+    std::function<void()> notify;
+    {
+      std::lock_guard guard(lock_);
+      result.revision = result_.revision + 1;
+      if (writeError)
+        result.error = int(writeError);
+      result_ = result;
+      notify = notify_;
+    }
+    if (notify)
+      notify();
   }
   LONG Apply(HMONITOR monitor, int value, Backend expected) {
     auto state = hdr::Probe(monitor);
@@ -234,6 +242,10 @@ public:
     wake_.notify_all();
     if (worker_.joinable())
       worker_.join();
+  }
+  void SetNotify(std::function<void()> notify) {
+    std::lock_guard guard(lock_);
+    notify_ = std::move(notify);
   }
   void Read(HMONITOR monitor) {
     {

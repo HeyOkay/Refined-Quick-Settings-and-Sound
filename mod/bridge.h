@@ -98,10 +98,12 @@ struct Runtime {
   X::DispatcherTimer timer{nullptr}, discoveryTimer{nullptr};
   winrt::event_token tick{}, discoveryTick{};
   std::vector<winrt::weak_ref<X::FrameworkElement>> discoveryCandidates;
+  std::vector<X::FrameworkElement::Loading_revoker> loadingCandidates;
   unsigned discoveryAttempts = 0;
   bool busy = false, discovering = false;
   winrt::weak_ref<X::FrameworkElement> l2frame;
   int64_t frameToken = 0, frameVisibilityToken = 0;
+  sound::Snapshot lastAudio;
   std::vector<std::unique_ptr<SoundPage>> pages;
   std::vector<std::unique_ptr<QuickPage>> quickPages;
   struct PageWatch {
@@ -176,7 +178,8 @@ struct Runtime {
             for (auto const &quick : self->quickPages)
               quick->ProcessVolumeNotifications();
             for (auto const &page : self->pages)
-              page->RefreshMasterNow();
+              if (self->IsCurrentPage(page->Page()))
+                page->RefreshMasterNow();
           }
         } catch (...) {
           Wh_Log(L"MasterPulseError %08X", winrt::to_hresult());
@@ -297,22 +300,17 @@ struct Runtime {
     auto frame = l2frame.get().try_as<C::ContentControl>();
     return !frame || frame.Content() == page;
   }
-  void PreparePage(X::FrameworkElement const &page, bool opening) {
-    if (Retired(page) || !IsCurrentPage(page))
-      return;
+  void PreparePage(X::FrameworkElement const &page) {
     for (auto const &item : pages)
       if (item->Page() == page) {
-        if (opening)
-          item->PrepareInitialLayout();
-        else
-          item->BeforeRender();
+        item->BeforeRender();
         return;
       }
-    if ((!page.IsLoaded() && !Parent(page)) || !Named(page, L"OutputGroupTitle"))
+    if (Retired(page) || (!page.IsLoaded() && !Parent(page)) || !Named(page, L"OutputGroupTitle"))
       return;
     RetireOthers(page);
     auto pulse = volumePulse;
-    auto patch = std::make_unique<SoundPage>(page, window, [pulse] {
+    auto patch = std::make_unique<SoundPage>(page, window, lastAudio, [pulse] {
       if (pulse)
         pulse->Post();
     });
@@ -332,9 +330,15 @@ struct Runtime {
       return;
     busy = true;
     try {
-      EnsureVolumePulse();
-      ReportSoundPresentation();
-      PreparePage(page, opening);
+      if (IsCurrentPage(page)) {
+        if (opening || pulseWindow != window || !pulseWindow)
+          EnsureVolumePulse();
+        // Content, visibility and show events also report presentation. Don't
+        // enumerate taskbars on every layout pass of an already visible page.
+        if (opening || !presentedSound)
+          ReportSoundPresentation();
+        PreparePage(page);
+      }
     } catch (...) {
       Wh_Log(L"Initial native layout: %08X", winrt::to_hresult());
     }
@@ -405,7 +409,7 @@ struct Runtime {
   }
   void WatchPage(X::FrameworkElement const &page) {
     // Discovery also visits pages that the shell is building off-screen.
-    if (Retired(page) || !IsCurrentPage(page))
+    if (!IsCurrentPage(page) || Retired(page))
       return;
     for (auto it = pageWatches.begin(); it != pageWatches.end();)
       if (auto existing = it->page.get()) {
@@ -487,6 +491,30 @@ struct Runtime {
         BeforeDisplay(element, false);
     }
   }
+  // Focus bubbles through both the page and the view. If the watched frame
+  // still belongs to this view, its Content callback already tracks navigation.
+  // A new view, a replaced frame or late attachment still needs full discovery.
+  void OnFocus(X::FrameworkElement const &element) {
+    if (stopping || discovering)
+      return;
+    if (auto frame = l2frame.get().try_as<C::ContentControl>();
+        frame && frame.IsLoaded() && quickPages.size() == 1) {
+      auto view = quickPages.front()->View();
+      if (view && view.IsLoaded() && (element == view || element == frame.Content())) {
+        for (auto parent = Parent(frame); parent; parent = Parent(parent))
+          if (parent == view) {
+            Wake();
+            if (auto page = frame.Content().try_as<X::FrameworkElement>();
+                page && Class(page).find(L"ControlCenter.FullScreenPage") != std::wstring::npos) {
+              WatchPage(page);
+              BeforeDisplay(page, false);
+            }
+            return;
+          }
+      }
+    }
+    Discover(element);
+  }
   bool Discover(X::FrameworkElement const &element) {
     if (!element || stopping || discovering)
       return false;
@@ -527,13 +555,41 @@ struct Runtime {
     discovering = false;
     return found;
   }
+  // The dispatcher timer can run after Windows has already started showing
+  // the two-row template. Attach to the completed tree on Loading so the
+  // first LayoutUpdated can set the row count before composition.
+  void PrimeQuick(X::FrameworkElement const &child) noexcept {
+    if (stopping || discovering || busy)
+      return;
+    discovering = true;
+    try {
+      for (auto view = child; view; view = Parent(view)) {
+        if (Class(view) != L"ControlCenter.ControlCenterView")
+          continue;
+        loadingCandidates.clear();
+        if (std::none_of(quickPages.begin(), quickPages.end(),
+                         [&](auto const &q) { return q->View() == view; })) {
+          EnsureVolumePulse();
+          Track(view);
+          Wake();
+        }
+        break;
+      }
+    } catch (...) {
+      Wh_Log(L"Quick Settings loading: %08X", winrt::to_hresult());
+    }
+    discovering = false;
+  }
   void QueueDiscovery(X::FrameworkElement const &child) {
     if (stopping)
       return;
     // Connect runs inside InitializeComponent: keep only a weak reference to
     // its completed child, and never query or retain the half-constructed view.
-    if (discoveryCandidates.size() < 64)
+    if (discoveryCandidates.size() < 64) {
       discoveryCandidates.push_back(winrt::make_weak(child));
+      loadingCandidates.push_back(child.Loading(winrt::auto_revoke,
+          [this](X::FrameworkElement const &sender, auto &&) { PrimeQuick(sender); }));
+    }
     if (!discoveryAttempts) {
       discoveryAttempts = 1;
       discoveryTimer.Interval(std::chrono::milliseconds(1));
@@ -557,6 +613,7 @@ struct Runtime {
           break;
         }
     if (found || discoveryAttempts++ >= 8) {
+      loadingCandidates.clear();
       discoveryCandidates.clear();
       discoveryAttempts = 0;
     } else {
@@ -583,7 +640,7 @@ struct Runtime {
       // output heading while the frame still owns it. Preserve its controls
       // and handlers. RetireOthers handles replacement of the frame content.
       for (auto const &page : pages)
-        if (page->Loaded())
+        if (page->Loaded() && IsCurrentPage(page->Page()))
           page->Refresh();
       for (auto const &q : quickPages)
         q->Refresh();
@@ -633,6 +690,7 @@ struct Runtime {
       discoveryTimer.Tick(discoveryTick);
     }
     discoveryCandidates.clear();
+    loadingCandidates.clear();
     for (auto hook : {showHook, uncloakHook, hideHook, cloakHook})
       if (hook)
         UnhookWinEvent(hook);
@@ -682,6 +740,9 @@ inline void CALLBACK PanelVisibilityChanged(HWINEVENTHOOK, DWORD event, HWND han
   if (_wcsicmp(name, L"ControlCenterWindow"))
     return;
   if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_CLOAKED) {
+    if (runtime->window == handle && !runtime->busy && !runtime->discovering)
+      for (auto const &quick : runtime->quickPages)
+        quick->Hidden();
     if (runtime->presentedSound == handle)
       runtime->ClearSoundPresentation();
     return;

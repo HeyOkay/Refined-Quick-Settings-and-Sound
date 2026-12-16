@@ -4,6 +4,18 @@
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.System.h>
 namespace native {
+// A retired picker can keep its own parent alive through the list's inherited
+// DataContext binding. Break the button -> flyout edge only. Reparenting the
+// native list or changing its binding can change the selected audio device.
+inline void DetachRetiredPicker(C::Button const &button, C::Flyout const &flyout) noexcept {
+  try {
+    if (button && flyout && button.Flyout() == flyout)
+      button.Flyout(nullptr);
+  } catch (...) {
+    Wh_Log(L"Retired picker detach failed: %08X", winrt::to_hresult());
+  }
+}
+
 // Hiding the page being left (Quick Settings on the way to Sound, Sound on the
 // way back): opacity 1 -> 0 in 200 ms, decelerating; the shell's entrance of
 // the new page stays as it is.
@@ -287,6 +299,11 @@ inline void BeginExitWork(X::FrameworkElement const &owner) {
   auto &thread = exit_work::threads[GetCurrentThreadId()];
   if (thread.closed)
     return;
+  // Keep the cancellation marker while the shell still holds the old page.
+  // Once its weak reference expires no work can run against that instance.
+  std::erase_if(thread.owners, [](auto const &item) {
+    return item.second.retired && !item.second.element.get();
+  });
   auto &entry = thread.owners[exit_work::Identity(owner)];
   ++entry.generation;
   entry.retired = false;

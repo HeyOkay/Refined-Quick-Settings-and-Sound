@@ -47,6 +47,7 @@ is restored when the mod is unloaded.
 - On devices with a battery, the battery button moves into the **Settings** row.
 - In HDR mode on an external monitor, the added brightness slider adjusts Windows SDR-content brightness (80–480 nits). It does not change HDR peak brightness. The native built-in-display slider remains preferred when available.
 
+- **Hide the media widget** removes the playback card above Quick Settings. Playback continues in the app. This option is off by default.
 - **Rows of tiles** sets 1–4 rows per page with Windows pagination. If the mod cannot recognize the tile grid layout, Windows uses its default row count.
 - **Tile shape** rounds the outer edges of Quick Settings tiles in **Pills** mode.
 
@@ -374,6 +375,13 @@ in this source file.
     $options:zh-CN:
     - auto: 自动
     - disabled: 禁用
+  - hideMediaWidget: false
+    $name: Hide the media widget
+    $name:ru-RU: Скрывать медиавиджет
+    $name:es-ES: Ocultar el widget multimedia
+    $name:de-DE: Medienwidget ausblenden
+    $name:pt-BR: Ocultar o widget de mídia
+    $name:zh-CN: 隐藏媒体小组件
   - tileRows: "2"
     $name: Rows of tiles
     $name:ru-RU: Строки плиток
@@ -1828,6 +1836,7 @@ struct ModSettings {
   std::vector<std::wstring> hidden;
   sound::SoundOptions sound;
   bool brightnessEnabled = true;
+  bool hideMediaWidget = false;
   bool pillQuickTiles = false, pillSoundPickers = false;
   int quickActionRows = 2;
   sound::QuickShortcutSlots quickShortcuts{};
@@ -3094,6 +3103,18 @@ struct SliderLook {
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.System.h>
 namespace native {
+// A retired picker can keep its own parent alive through the list's inherited
+// DataContext binding. Break the button -> flyout edge only. Reparenting the
+// native list or changing its binding can change the selected audio device.
+inline void DetachRetiredPicker(C::Button const &button, C::Flyout const &flyout) noexcept {
+  try {
+    if (button && flyout && button.Flyout() == flyout)
+      button.Flyout(nullptr);
+  } catch (...) {
+    Wh_Log(L"Retired picker detach failed: %08X", winrt::to_hresult());
+  }
+}
+
 // Hiding the page being left (Quick Settings on the way to Sound, Sound on the
 // way back): opacity 1 -> 0 in 200 ms, decelerating; the shell's entrance of
 // the new page stays as it is.
@@ -3377,6 +3398,11 @@ inline void BeginExitWork(X::FrameworkElement const &owner) {
   auto &thread = exit_work::threads[GetCurrentThreadId()];
   if (thread.closed)
     return;
+  // Keep the cancellation marker while the shell still holds the old page.
+  // Once its weak reference expires no work can run against that instance.
+  std::erase_if(thread.owners, [](auto const &item) {
+    return item.second.retired && !item.second.element.get();
+  });
   auto &entry = thread.owners[exit_work::Identity(owner)];
   ++entry.generation;
   entry.retired = false;
@@ -3740,9 +3766,6 @@ struct AppRow {
   double wheelTarget = NAN;
   ULONGLONG wheelAt = 0;
 };
-// Last complete Core Audio snapshot from any Sound page. A new page's worker
-// has not read anything during the first frames (blank Input, master at 0).
-inline sound::Snapshot lastAudio;
 inline bool soundOpenedOnce = false;
 class SoundPage {
   X::FrameworkElement page_{nullptr}, frame_{nullptr};
@@ -3754,6 +3777,8 @@ class SoundPage {
   // apart so an abandoned page still gives the frame its native height back.
   Journal frameJournal_;
   HWND host_ = nullptr;
+  // The host owns the snapshot across page replacements on its UI thread.
+  sound::Snapshot &lastAudio;
   std::shared_ptr<double> ownedHeight_ = std::make_shared<double>(NAN);
   double wantedHeight_ = 0;
   std::vector<std::shared_ptr<Menu>> menus_;
@@ -3787,6 +3812,7 @@ class SoundPage {
   sound::WheelVolume masterWheel_, microphoneWheel_;
   std::function<void()> volumeChanged_;
   bool preparing_ = false, prepared_ = false, rowsDirty_ = true;
+  bool sizePending_ = false;
   std::vector<std::pair<winrt::weak_ref<C::TextBlock>, M::TranslateTransform>> textBaselines_;
   sound::Audio audio_;
   bool sync_ = false, expanded_ = true, restoring_ = false;
@@ -3800,6 +3826,7 @@ class SoundPage {
   sound::Snapshot latest_;
   unsigned long long pending_ = 0;
   std::set<void *> appIds_;
+  std::set<void *> styledContainers_;
   std::wstring pendingInputId_;
   unsigned long long pendingInput_ = 0;
   X::DispatcherTimer gate_{nullptr};
@@ -4272,17 +4299,27 @@ class SoundPage {
     }
     return false;
   }
+  X::FrameworkElement PagePart(PCWSTR name) const {
+    if (auto part = page_.FindName(name).try_as<X::FrameworkElement>())
+      return part;
+    return Named(page_, name);
+  }
   void ResizeNative() {
     if (!frame_ || !footerBorder_)
       return;
-    auto viewport = Named(page_, L"ListContent").try_as<C::ScrollViewer>();
+    // Loading can run before the first arrange. Measuring at 1 DIP publishes
+    // a bogus height which the next layout then has to undo on screen.
+    sizePending_ = true;
+    auto width = float(page_.ActualWidth());
+    if (width <= 1)
+      return;
+    auto viewport = PagePart(L"ListContent").try_as<C::ScrollViewer>();
     if (!viewport)
       return;
     auto body = viewport.Content().try_as<X::FrameworkElement>();
-    auto header = Named(page_, L"PageHeader");
-    if (!body || !header)
+    auto header = PagePart(L"PageHeader");
+    if (!body || !header || header.ActualHeight() <= 0)
       return;
-    auto width = float(std::max(1., page_.ActualWidth()));
     body.Measure({width, INFINITY});
     footerBorder_.Measure({width, INFINITY});
     auto xamlRoot = page_.XamlRoot();
@@ -4294,6 +4331,7 @@ class SoundPage {
     double content =
         header.ActualHeight() + body.DesiredSize().Height + footerBorder_.DesiredSize().Height;
     wantedHeight_ = std::min(std::floor(cap * scale) / scale, std::ceil(content * scale) / scale);
+    sizePending_ = false;
     auto target = TargetHeight();
     if (target > 0 &&
         (!std::isfinite(frame_.Height()) || std::abs(frame_.Height() - target) > .25)) {
@@ -4647,7 +4685,7 @@ class SoundPage {
     }
   }
   void Mixer() {
-    auto title = Named(page_, L"MixerGroupTitle").as<C::TextBlock>();
+    auto title = PagePart(L"MixerGroupTitle").as<C::TextBlock>();
     auto header = Parent(title).as<C::Panel>();
     uint32_t index;
     if (!header.Children().IndexOf(title, index))
@@ -4769,6 +4807,7 @@ class SoundPage {
   void ApplyExpanded(bool animate) {
     if (holding_) {
       holding_ = false;
+      openHold_ = openRebuilt_ = false;
       if (holdTimer_)
         holdTimer_.Stop();
     }
@@ -4886,7 +4925,11 @@ class SoundPage {
           }
         } catch (...) {
         }
-      if (expanded_ && t < 1)
+      // When an already sized mixer appears, only opacity changes. Repeated
+      // Height(NAN) / Measure / Height(value) invalidates the entire page.
+      bool fadeOnly = holdAnimation_ && !crossfade_ && !rowsDirty_ && !sizePending_ &&
+                      std::abs(to_ - from_) < .25 && std::abs(arrowStart_ - 180.) < .25;
+      if (expanded_ && t < 1 && !fadeOnly)
         try {
           if (rowsDirty_ || RowSignature() != rowSignature_) {
             PrepareMixerRows();
@@ -4897,9 +4940,11 @@ class SoundPage {
           to_ = mixerList_.DesiredSize().Height;
         } catch (...) {
         }
-      mixerList_.Height(from_ + (to_ - from_) * eased);
-      arrow_.RenderTransform().as<M::RotateTransform>().Angle(
-          arrowStart_ + ((expanded_ ? 180. : 0.) - arrowStart_) * eased);
+      if (!fadeOnly) {
+        mixerList_.Height(from_ + (to_ - from_) * eased);
+        arrow_.RenderTransform().as<M::RotateTransform>().Angle(
+            arrowStart_ + ((expanded_ ? 180. : 0.) - arrowStart_) * eased);
+      }
       if (crossfade_) {
         auto f = std::min(1., t * 220 / 160);
         mixerList_.Opacity(1);
@@ -4910,7 +4955,9 @@ class SoundPage {
       } else
         mixerList_.Opacity(expanded_ ? std::min(1., t * 220 / 160)
                                      : std::max(0., 1 - t * 220 / 160));
-      if (t >= 1) {
+      if (fadeOnly && t * 220 < 160)
+        return;
+      if (t >= 1 || fadeOnly) {
         animation_.Stop();
         hideUnnamed_ = false;
         holdAnimation_ = false;
@@ -5003,7 +5050,8 @@ class SoundPage {
             container = p;
             break;
           }
-        if (auto item = container.try_as<C::ListViewItem>()) {
+        if (auto item = container.try_as<C::ListViewItem>();
+            item && styledContainers_.insert(winrt::get_abi(item)).second) {
           Set(item, X::UIElement::TransitionsProperty(),
               X::Media::Animation::TransitionCollection());
           Set(item, C::ContentControl::ContentTransitionsProperty(),
@@ -5187,8 +5235,14 @@ class SoundPage {
     auto visibility = visible ? X::Visibility::Visible : X::Visibility::Collapsed;
     if (microphoneRow_.Visibility() != visibility) {
       microphoneRow_.Visibility(visibility);
+      sizePending_ = true;
     }
-    auto id = visible ? state.inputId : std::wstring{};
+    // A cached snapshot reserves the row during the first audio query. Never
+    // send a command to a device until the new worker confirms its identity.
+    bool live = visible && state.revision != 0;
+    if (microphone_.IsEnabled() != live)
+      microphone_.IsEnabled(live);
+    auto id = live ? state.inputId : std::wstring{};
     if (id != microphoneId_) {
       microphoneId_ = std::move(id);
       microphonePending_ = 0;
@@ -5203,8 +5257,8 @@ class SoundPage {
       microphoneSync_ = false;
     }
     UpdateEndpointLevelButton(microphoneLevelButton_, microphone_.Value());
-    if (microphoneMute_.IsEnabled() != state.inputMuteAvailable)
-      microphoneMute_.IsEnabled(state.inputMuteAvailable);
+    if (microphoneMute_.IsEnabled() != (live && state.inputMuteAvailable))
+      microphoneMute_.IsEnabled(live && state.inputMuteAvailable);
     if (microphoneMuted_ != state.inputMuted) {
       microphoneMuted_ = state.inputMuted;
       microphoneMute_.Content(MicrophoneGlyph(page_, state.inputMuted));
@@ -5401,9 +5455,9 @@ class SoundPage {
   }
 
 public:
-  explicit SoundPage(X::FrameworkElement const &page, HWND host,
+  explicit SoundPage(X::FrameworkElement const &page, HWND host, sound::Snapshot &cache,
                      std::function<void()> volumeChanged)
-      : page_(page), host_(host), settings_(SettingsSnapshot()),
+      : page_(page), host_(host), lastAudio(cache), settings_(SettingsSnapshot()),
         volumeChanged_(std::move(volumeChanged)) {
     BeginExitWork(page_);
   }
@@ -5481,7 +5535,7 @@ public:
       c.applied = s.applied;
       c.error = s.error;
       c.masterNoticeAt = 0;
-      c.inputVolumeAvailable = false;
+      c.revision = 0;
       return c;
     }
     return s;
@@ -5512,11 +5566,18 @@ public:
     return page_ && page_.IsLoaded();
   }
   bool Apply() {
-    auto outputTitle = Named(page_, L"OutputGroupTitle");
-    auto output = Named(page_, L"ListWithOutputGroupTitle").try_as<C::ListView>();
-    auto spatialTitle = Named(page_, L"SpatialGroupTitle");
-    auto mixer = Named(page_, L"MixerGroupTitle");
-    auto oldFooter = Named(page_, L"Footer").try_as<C::ItemsControl>();
+    for (auto e = Parent(page_); e; e = Parent(e))
+      if (e.Name() == L"L2Frame") {
+        frame_ = e;
+        break;
+      }
+    if (!frame_)
+      return false;
+    auto outputTitle = PagePart(L"OutputGroupTitle");
+    auto output = PagePart(L"ListWithOutputGroupTitle").try_as<C::ListView>();
+    auto spatialTitle = PagePart(L"SpatialGroupTitle");
+    auto mixer = PagePart(L"MixerGroupTitle");
+    auto oldFooter = PagePart(L"Footer").try_as<C::ItemsControl>();
     auto style = Resource(page_, L"HeaderIconSliderStyle").try_as<X::Style>();
     if (!outputTitle || !output || !spatialTitle || !mixer || !oldFooter || !style)
       return false;
@@ -5533,13 +5594,15 @@ public:
           return border && border.BorderThickness().Top > 0;
         }))
       return false;
+    // Overlap endpoint discovery with construction of the XAML controls.
+    audio_.Start(volumeChanged_, settings_.sound.microphoneAuto);
     if (auto original = output.ItemContainerStyle())
       pickerBase_ = original.BasedOn();
     for (auto heading : {outputTitle, spatialTitle, mixer})
       NormalizeGroup(heading);
     for (auto name : {L"PageTitleText", L"PageTitle"})
       if (!pageTitle_)
-        pageTitle_ = Named(page_, name).try_as<C::TextBlock>();
+        pageTitle_ = PagePart(name).try_as<C::TextBlock>();
     for (auto heading : {outputTitle, spatialTitle}) {
       journal_.Save(heading, X::FrameworkElement::MarginProperty());
       heading.Margin({20, 10, 20, HeadingBottom()});
@@ -5560,7 +5623,7 @@ public:
     ApplySpatialVisibility();
     Mixer();
     Master(oldFooter, style);
-    if (auto back = Named(page_, L"BackButton").try_as<C::Button>()) {
+    if (auto back = PagePart(L"BackButton").try_as<C::Button>()) {
       headerBack_ = back;
       Set(back, X::FrameworkElement::WidthProperty(), winrt::box_value(32.));
       Set(back, X::FrameworkElement::HeightProperty(), winrt::box_value(32.));
@@ -5667,19 +5730,14 @@ public:
       PrepareSettingsHeader();
     PositionSoundSettings();
     for (auto name : {L"PageTitleText", L"PageTitle"})
-      if (auto t = Named(page_, name).try_as<C::TextBlock>()) {
+      if (auto t = PagePart(name).try_as<C::TextBlock>()) {
         journal_.Save(t, C::TextBlock::TextProperty());
         t.Text(sound::Text(L"Sound", L"Звук", L"Sonido", L"Sound", L"Som", L"声音"));
         TextLine(t, 19.6);
       }
     journal_.Save(page_, X::FrameworkElement::HeightProperty());
     page_.Height(NAN);
-    for (auto e = Parent(page_); e; e = Parent(e))
-      if (e.Name() == L"L2Frame") {
-        frame_ = e;
-        break;
-      }
-    if (frame_) {
+    {
       frameJournal_.Save(frame_, X::FrameworkElement::MinHeightProperty());
       frame_.MinHeight(0);
       auto property = X::FrameworkElement::HeightProperty();
@@ -5700,7 +5758,6 @@ public:
         }
       });
     }
-    audio_.Start(volumeChanged_, settings_.sound.microphoneAuto);
     return true;
   }
   void PrepareInitialLayout() {
@@ -5778,9 +5835,11 @@ public:
   PCWSTR HeightKey() const {
     return expanded_ ? L"nativeLastHeightExpanded" : L"nativeLastHeightCollapsed";
   }
-  double TargetHeight() const { return gating_ && heldHeight_ > 0 ? heldHeight_ : wantedHeight_; }
+  double TargetHeight() const {
+    return (gating_ || openHold_) && heldHeight_ > 0 ? heldHeight_ : wantedHeight_;
+  }
   void RememberHeight() {
-    if (gating_ || wantedHeight_ <= 0 || (animation_ && animation_.IsEnabled()))
+    if (gating_ || openHold_ || wantedHeight_ <= 0 || (animation_ && animation_.IsEnabled()))
       return;
     int value = int(std::lround(wantedHeight_ * 100));
     int &saved = expanded_ ? savedExpanded_ : savedCollapsed_;
@@ -5789,13 +5848,16 @@ public:
       Wh_SetIntValue(HeightKey(), value);
     }
   }
-  void StartGate() {
+  void ReserveOpeningHeight() {
     heldHeight_ = Wh_GetIntValue(HeightKey(), 0) / 100.;
-    if (heldHeight_ > 0)
+    if (heldHeight_ > 0) {
       heldHeight_ = std::min(heldHeight_, PanelCap());
-    gating_ = heldHeight_ > 0;
-    if (gating_)
       SetPanelHeight(heldHeight_);
+    }
+  }
+  void StartGate() {
+    ReserveOpeningHeight();
+    gating_ = heldHeight_ > 0;
     gateJournal_.Save(page_, X::UIElement::OpacityProperty());
     page_.Opacity(0);
     gateStarted_ = GetTickCount64();
@@ -6034,9 +6096,12 @@ public:
       holdSignature_ = sig;
       // The shell adds sessions with pauses of more than 48 ms: ~100 ms of quiet.
       auto waited = GetTickCount64() - holdStarted_;
-      // Opening without a refill: the previous list was current; 200 ms of quiet.
-      bool settled =
-          openHold_ ? (openRebuilt_ ? holdStable_ >= 6 : holdStable_ >= 12) : holdStable_ >= 6;
+      // A fully bound, unchanged list need not wait for the slow refill
+      // timeout. Keep the longer path for missing data and changed sessions.
+      bool sameSize = openHold_ && heldHeight_ > 0 && !sizePending_ &&
+                      std::abs(wantedHeight_ - heldHeight_) < .25;
+      bool settled = holdStable_ >= (openHold_ && !openRebuilt_ ? 12 : 6) ||
+                     (sameSize && holdStable_ >= 3 && DataReady(true));
       if (settled || waited >= 600)
         EndHold();
     } catch (...) {
@@ -6050,7 +6115,8 @@ public:
     holding_ = false;
     if (holdTimer_)
       holdTimer_.Stop();
-    if (openHold_) {
+    bool opening = openHold_;
+    if (opening) {
       openHold_ = false;
       openRebuilt_ = false;
     }
@@ -6064,10 +6130,16 @@ public:
     if (auto rotation = arrow_.RenderTransform().try_as<M::RotateTransform>())
       arrowStart_ = rotation.Angle();
     from_ = mixerList_.ActualHeight();
+    // The shell can rebuild the list in several steps after idle. If the
+    // final count changed, animate from the reserved panel height once.
+    if (opening && !gating_ && heldHeight_ > 0 && wantedHeight_ > 0)
+      from_ = std::max(0., from_ + heldHeight_ - wantedHeight_);
     mixerList_.Height(NAN);
     mixerList_.Measure({float(std::max(1., mixerList_.ActualWidth())), INFINITY});
     to_ = mixerList_.DesiredSize().Height;
     mixerList_.Height(from_);
+    if (opening && !gating_ && heldHeight_ > 0 && std::abs(to_ - from_) >= .25)
+      ResizeNative();
     start_ = NowMs();
     animFirst_ = true;
     EnsureAnimation();
@@ -6124,6 +6196,8 @@ public:
         mixerList_.Visibility() != X::Visibility::Visible ||
         !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
       return;
+    if (!gating_)
+      ReserveOpeningHeight();
     openHold_ = true;
     openRebuilt_ = false;
     holding_ = true;
@@ -6202,8 +6276,10 @@ public:
     if (rowsDirty_) {
       PrepareMixerRows();
       AlignTextBaselines();
-      ResizeNative();
+      sizePending_ = true;
     }
+    if (sizePending_)
+      ResizeNative();
     // A shell write of the stock L2 height must not survive until the 200ms
     // maintenance pass. Correct it in layout, while this sound page owns it.
     if (auto target = TargetHeight();
@@ -6595,6 +6671,8 @@ public:
       } catch (...) {
       }
     revoke_.clear();
+    for (auto const &menu : menus_)
+      DetachRetiredPicker(menu->button, menu->flyout);
     journal_.undo.clear();
     journal_.saved.clear();
     frameJournal_.Restore();
@@ -6848,6 +6926,53 @@ public:
 
 
 
+namespace native {
+// The native media widget lives above ControlCenterView. Watch only its
+// visibility, so starting a new session doesn't require a tree-wide listener.
+class MediaWidgetVisibility {
+  X::FrameworkElement widget_{nullptr};
+  Journal journal_;
+
+public:
+  bool Attached() const { return widget_ && widget_.IsLoaded(); }
+
+  void Restore() {
+    journal_.Restore();
+    widget_ = nullptr;
+  }
+
+  void Hide(X::FrameworkElement const &widget) {
+    if (widget == widget_)
+      return;
+    Restore();
+    if (!widget)
+      return;
+    auto property = X::UIElement::VisibilityProperty();
+    journal_.Save(widget, property);
+    auto token = widget.RegisterPropertyChangedCallback(
+        property, [](X::DependencyObject const &sender, auto const &) {
+          try {
+            if (auto item = sender.try_as<X::UIElement>();
+                !stopping && item && item.Visibility() != X::Visibility::Collapsed)
+              item.Visibility(X::Visibility::Collapsed);
+          } catch (...) {
+            Wh_Log(L"Media widget visibility: %08X", winrt::to_hresult());
+          }
+        });
+    // The journal runs backwards. Remove the listener before restoring the
+    // shell's binding or clearing our local value.
+    journal_.undo.push_back([widget, property, token] {
+      widget.UnregisterPropertyChangedCallback(property, token);
+    });
+    widget.Visibility(X::Visibility::Collapsed);
+    widget_ = widget;
+  }
+};
+} // namespace native
+
+
+
+
 
 namespace native::hdr {
 // Windows' SDR-content-brightness slider spans 80..480 nits. DisplayConfig
@@ -7053,6 +7178,7 @@ private:
     bool known = false;
   };
   std::mutex lock_;
+  std::function<void()> notify_;
   std::condition_variable wake_;
   std::thread worker_;
   bool stop_ = false;
@@ -7142,11 +7268,17 @@ private:
     return result;
   }
   void Publish(Result result, LONG writeError = ERROR_SUCCESS) {
-    std::lock_guard guard(lock_);
-    result.revision = result_.revision + 1;
-    if (writeError)
-      result.error = int(writeError);
-    result_ = result;
+    std::function<void()> notify;
+    {
+      std::lock_guard guard(lock_);
+      result.revision = result_.revision + 1;
+      if (writeError)
+        result.error = int(writeError);
+      result_ = result;
+      notify = notify_;
+    }
+    if (notify)
+      notify();
   }
   LONG Apply(HMONITOR monitor, int value, Backend expected) {
     auto state = hdr::Probe(monitor);
@@ -7221,6 +7353,10 @@ public:
     wake_.notify_all();
     if (worker_.joinable())
       worker_.join();
+  }
+  void SetNotify(std::function<void()> notify) {
+    std::lock_guard guard(lock_);
+    notify_ = std::move(notify);
   }
   void Read(HMONITOR monitor) {
     {
@@ -7760,6 +7896,8 @@ class QuickPage {
   Journal tileShapeJournal_;
   Journal batteryJournal_;
   Journal footerVisibilityJournal_;
+  MediaWidgetVisibility mediaWidget_;
+  ULONGLONG nextMediaSearch_ = 0;
   std::set<std::pair<void *, int>> batteryDone_;
   winrt::weak_ref<X::FrameworkElement> movedBatteryFooter_;
   bool changingBattery_ = false;
@@ -7768,7 +7906,13 @@ class QuickPage {
   std::set<void *> thinSliders_;
   std::set<std::pair<void *, int>> done_;
   ULONGLONG lastEnsure_ = 0;
-  bool dirty_ = true, restoring_ = false;
+  bool dirty_ = true, restoring_ = false, arranging_ = false;
+  bool pendingVolume_ = false, pendingBrightness_ = false;
+  ULONGLONG openingLayoutUntil_ = 0;
+  Journal openingHeight_;
+  bool checkedOpeningHeight_ = false;
+  int savedQuickHeight_ = 0;
+  unsigned layoutRetries_ = 0;
   int pagerTheme_ = -1;
   double fittedGlyphSize_ = 0;
   X::Style normalPip_{nullptr}, selectedPip_{nullptr};
@@ -7822,7 +7966,7 @@ class QuickPage {
   U::AnimatedVisualPlayer brightPlayer_{nullptr};
   U::IAnimatedVisualSource2 brightSource_{nullptr};
   double brightFrom_ = 0, brightTo_ = 1;
-  HMONITOR monitor_ = nullptr;
+  HMONITOR monitor_ = nullptr, requestedMonitor_ = nullptr;
   unsigned seenRevision_ = 0;
   ULONGLONG lastRead_ = 0, lastUser_ = 0;
   bool sync_ = false, visible_ = false;
@@ -7928,6 +8072,15 @@ class QuickPage {
     for (auto e = Parent(from); e; e = Parent(e))
       top = e;
     return Named(top, L"MediaTransportControls");
+  }
+  void HideMediaWidget(bool opening) {
+    if (!settings_.hideMediaWidget || mediaWidget_.Attached())
+      return;
+    auto now = GetTickCount64();
+    if (!opening && now < nextMediaSearch_)
+      return;
+    nextMediaSearch_ = now + 500;
+    mediaWidget_.Hide(FindMedia(view_));
   }
   // Brightness -> volume rail and volume rail -> panel edge are one StepPx each
   // at every scale. The native slider items have their own rounding, so the
@@ -8497,8 +8650,7 @@ class QuickPage {
     FinishNightSearch();
     OpenNightSettings();
   }
-  X::FrameworkElement NativeBrightnessRow() {
-    auto group = Named(view_, L"SlidersGroup");
+  X::FrameworkElement NativeBrightnessRow(X::FrameworkElement const &group) {
     auto icon = Named(group, L"BrightnessPlayer");
     if (!icon)
       return nullptr;
@@ -8667,19 +8819,22 @@ class QuickPage {
     }
     return now - missingBrightnessSince_ >= 250;
   }
-  void PlaceDisplayActions() {
+  void PlaceDisplayActions(X::FrameworkElement const &group, bool opening) {
     if (!settingsRow_ || !night_ || !display_ || std::exchange(placingBrightness_, true))
       return;
     struct Reset {
       bool &flag;
       ~Reset() { flag = false; }
     } reset{placingBrightness_};
-    auto nativeRow = NativeBrightnessRow();
+    auto nativeRow = NativeBrightnessRow(group);
     if (!settings_.brightnessEnabled && nativeRow && First(nativeRow, 76))
       Set(nativeRow, X::UIElement::VisibilityProperty(), winrt::box_value(X::Visibility::Collapsed));
     auto nativeSlider = NativeBrightnessSlider(nativeRow);
     WatchNativeBrightnessTip(nativeSlider);
     bool nativeVisible = settings_.brightnessEnabled && NativeBrightnessUsable(nativeRow, nativeSlider);
+    // Resolve the cache and any completed monitor read before deciding which
+    // row owns the buttons. Never lay them out in both rows on the first pass.
+    Brightness(opening, nativeVisible);
     if (nativeBright_ && (!nativeVisible || nativeBright_ != nativeSlider ||
                          nativeBrightRow_.get() != nativeRow))
       RestoreNativeBrightness();
@@ -8697,6 +8852,9 @@ class QuickPage {
         alignPasses_ = 0;
       }
       bright_.Visibility(moved ? X::Visibility::Collapsed : X::Visibility::Visible);
+      // DDC can finish between two layout passes. Style the row as soon as
+      // it becomes visible, including the native control on a laptop.
+      pendingBrightness_ = show && !StyleBrightness();
     }
     // A native row kept in place can already provide its own Display button.
     bool nativeDisplay = !moved && nativeVisible && Find(nativeRow, [](auto const &e) {
@@ -8761,24 +8919,22 @@ class QuickPage {
       bright_.Value(value);
       sync_ = false;
     }
-    PlaceDisplayActions();
     if (value >= 0 && !nativeAvailable)
       ShowBrightness(value);
   }
   // Panel monitor: cached value at once, a DDC/CI read on opening and every 3 s
   // while open (not while the user is changing it).
-  void Brightness(bool opening) {
+  void Brightness(bool opening, bool nativeAvailable) {
     if (!brightRow_ || !settings_.brightnessEnabled)
       return;
     auto now = GetTickCount64();
     auto monitor = MonitorFromWindow(host_, MONITOR_DEFAULTTONEAREST);
-    auto nativeRow = NativeBrightnessRow();
-    bool nativeAvailable = NativeBrightnessUsable(nativeRow, NativeBrightnessSlider(nativeRow));
     bool availabilityChanged = nativeBrightnessAvailable_ != nativeAvailable;
     nativeBrightnessAvailable_ = nativeAvailable;
     if (monitor != monitor_ || availabilityChanged) {
       monitor_ = monitor;
-      lastRead_ = 0;
+      if (monitor != requestedMonitor_ || availabilityChanged)
+        lastRead_ = 0;
       auto cached = brightCache.find(monitor);
       brightnessBackend_ = cached != brightCache.end() ? cached->second.backend : Ddc::Backend::None;
       BrightnessName();
@@ -8786,9 +8942,11 @@ class QuickPage {
     }
     if (!ddc_)
       return;
-    if (!nativeAvailable && (opening || now - lastRead_ > 3000) && now - lastUser_ > 1500 &&
+    if (!nativeAvailable && (!lastRead_ || now - lastRead_ > (opening ? 250 : 3000)) &&
+        now - lastUser_ > 1500 &&
         (opening || visible_)) {
       lastRead_ = now;
+      requestedMonitor_ = monitor_;
       ddc_->Read(monitor_);
     }
     auto r = ddc_->Latest();
@@ -9043,8 +9201,7 @@ class QuickPage {
     });
     PositionBattery(left);
   }
-  void Footer() {
-    auto l1 = Named(view_, L"L1Grid");
+  void Footer(X::FrameworkElement const &l1) {
     if (!l1)
       return;
     if (l1.Visibility() != X::Visibility::Visible) {
@@ -9102,8 +9259,10 @@ class QuickPage {
     // A group ItemsControl can contain another empty ItemsControl. Its item
     // count is not evidence of a visible action, and used to leave a spare
     // gear/footer on battery-less desktops after the stricter battery filter.
-    if (left && !left.IsLoaded())
+    if (left && !left.IsLoaded()) {
+      RetryLayout();
       return;
+    }
     bool used = left && Find(left, [](auto const &element) {
       return element.template try_as<P::ButtonBase>() &&
              element.Visibility() == X::Visibility::Visible;
@@ -9117,8 +9276,7 @@ class QuickPage {
     }
   }
   // The light Border spans the tiles and the sliders rows: end it above the sliders.
-  void DarkBlock(C::Grid const &l1) {
-    auto sliders = Named(l1, L"SlidersGroup");
+  void DarkBlock(C::Grid const &l1, X::FrameworkElement const &sliders) {
     if (!sliders)
       return;
     int row = C::Grid::GetRow(sliders);
@@ -9433,8 +9591,30 @@ class QuickPage {
       quickUserAt_ = 0;
     }));
   }
-  void Sliders(C::Grid const &l1) {
-    auto group = Named(l1, L"SlidersGroup");
+  bool StyleSlider(C::Slider const &slider, SliderLook look) {
+    if (!slider)
+      return false;
+    if (look.seen.count(winrt::get_abi(slider)))
+      return true;
+    // A control may exist before its template. Never invalidate layout in a
+    // retry until the parts are available, or repeatedly resize a half-built rail.
+    slider.ApplyTemplate();
+    auto thumb = Named(slider, L"HorizontalThumb").try_as<P::Thumb>();
+    if (!thumb || (!(thumb.Width() > 0) && !(thumb.ActualWidth() > 0)))
+      return false;
+    if (!look.Thin(slider, [](double half) { return X::Thickness{8 - half, 0, 8 - half, 0}; }))
+      return false;
+    look.Geometry(slider);
+    alignPasses_ = 0;
+    return true;
+  }
+  bool StyleBrightness() {
+    if (nativeBright_)
+      return StyleSlider(nativeBright_,
+                         {nativeBrightnessJournal_, nativeBrightnessRevoke_, nativeBrightnessSeen_});
+    return StyleSlider(bright_, Look());
+  }
+  void Sliders(X::FrameworkElement const &group) {
     if (!group)
       return;
     auto grid = Named(group, L"RootGridView").try_as<C::GridView>();
@@ -9447,15 +9627,6 @@ class QuickPage {
       Set(grid, X::FrameworkElement::MarginProperty(),
           winrt::box_value(X::Thickness{12, 2.4, 16, 11.4}));
       grid_ = grid;
-      X::Style item(winrt::xaml_typename<C::GridViewItem>());
-      if (auto base = grid.ItemContainerStyle())
-        item.BasedOn(base);
-      // Native slider items are ~46 DIP: -4/-4 gives the 38 DIP step from a header
-      // row centre and between native items; the grid's bottom margin takes the 7
-      // DIP back, so the distance from the panel edge stays.
-      item.Setters().Append(X::Setter(X::FrameworkElement::MarginProperty(),
-                                      winrt::box_value(X::Thickness{4, -4, 0, -4})));
-      Set(grid, C::ItemsControl::ItemContainerStyleProperty(), item);
       Set(grid, C::ListViewBase::HeaderTransitionsProperty(), M::Animation::TransitionCollection());
       // The grid starts at 12 DIP so the Settings plate (from 12) is not
       // clipped by it; header and native items move back by 4.
@@ -9475,9 +9646,20 @@ class QuickPage {
                 winrt::box_value(X::HorizontalAlignment::Stretch));
           break;
         }
+    pendingVolume_ = !StyleVolumeRow(grid);
+  }
+  bool StyleVolumeRow(C::GridView const &grid) {
+    // Changing ItemContainerStyle discards the shell's realized volume row
+    // during a hot enable. Inset the actual containers and keep the template.
+    auto count = grid.Items().Size();
+    for (uint32_t i = 0; i < count; ++i) {
+      auto item = grid.ContainerFromIndex(i).try_as<C::GridViewItem>();
+      if (item && item != hiddenBrightnessRow_.get() && First(item, 10))
+        Set(item, X::FrameworkElement::MarginProperty(), winrt::box_value(X::Thickness{4, -4, 0, -4}));
+    }
     auto l2 = Named(grid, L"VolumeL2Button").try_as<C::Button>();
     if (!l2)
-      return;
+      return false;
     if (First(l2, 4)) {
       SmallButton(l2);
       quickMixerButton_ = l2;
@@ -9521,20 +9703,36 @@ class QuickPage {
     }
     VolumeIcon(l2);
     // Track starts 12 DIP after the 32 DIP button, as on Sound: 40 DIP column + 8.
-    if (auto row = Parent(l2).try_as<C::Panel>())
-      for (auto const &child : row.Children())
-        if (auto slider = child.try_as<C::Slider>();
-            slider && !thinSliders_.count(winrt::get_abi(slider))) {
-          auto look = Look();
-          look.Geometry(slider);
-          look.Thin(slider, [](double half) { return X::Thickness{8 - half, 0, 8 - half, 0}; });
-        }
-    if (quickSlider_)
-      volume_ = quickSlider_;
-    else if (auto row = Parent(l2).try_as<C::Panel>())
-      for (auto const &child : row.Children())
-        if (auto slider = child.try_as<C::Slider>())
-          volume_ = slider;
+    auto row = Parent(l2).try_as<C::Panel>();
+    if (!row)
+      return false;
+    bool ready = true;
+    C::Slider visible{nullptr};
+    for (auto const &child : row.Children())
+      if (auto slider = child.try_as<C::Slider>()) {
+        if (!visible || slider == quickSlider_)
+          visible = slider;
+        if (!StyleSlider(slider, Look()))
+          ready = false;
+      }
+    volume_ = visible;
+    return ready && visible;
+  }
+  void FinishSliderLayout() {
+    // Unknown shell templates fall back to normal maintenance after startup.
+    if ((!pendingVolume_ && !pendingBrightness_) || GetTickCount64() > openingLayoutUntil_)
+      return;
+    arranging_ = true;
+    try {
+      if (pendingBrightness_)
+        pendingBrightness_ = !StyleBrightness();
+      if (pendingVolume_ && grid_)
+        pendingVolume_ = !StyleVolumeRow(grid_);
+    } catch (...) {
+      pendingBrightness_ = pendingVolume_ = false;
+      Wh_Log(L"Quick slider layout: %08X", winrt::to_hresult());
+    }
+    arranging_ = false;
   }
   // The frame grows smoothly on the way to Sound without changing the shell's
   // timings, heights or animations: when ControlCenterRegion gets Sound's
@@ -9676,16 +9874,97 @@ class QuickPage {
       }
     edgeOwner_ = nullptr;
   }
-  void Ensure() {
-    if (restoring_ || !view_)
+  // On a fresh ShellHost the L1 placeholder is laid out before either of the
+  // two groups contains a GridView. Readiness is an edge, not a count of how
+  // many layout notifications the empty placeholder happened to receive.
+  bool TemplateArrived() {
+    if (grid_ || GetTickCount64() > openingLayoutUntil_)
+      return false;
+    return !!Named(Named(view_, L"SlidersGroup"), L"RootGridView");
+  }
+  std::wstring QuickHeightKey() const {
+    auto root = view_.XamlRoot();
+    int scale = root ? int(std::lround(100 * root.RasterizationScale())) : 0;
+    return L"nativeQuickHeight_" + std::to_wstring(settings_.quickActionRows) +
+           (settings_.brightnessEnabled ? L"_B_" : L"_V_") + std::to_wstring(scale);
+  }
+  bool RowsReady() const {
+    return header_ && header_.IsLoaded() && volume_ && volume_.IsLoaded() &&
+           !pendingVolume_ && !pendingBrightness_ &&
+           (!ddc_ || nativeBright_ || seenRevision_ || ddcBrightness_ >= 0);
+  }
+  void ReserveQuickHeight(C::Grid const &l1) {
+    if (std::exchange(checkedOpeningHeight_, true) || grid_ ||
+        l1.Visibility() != X::Visibility::Visible)
       return;
-    dirty_ = false;
+    // Let Windows choose the size on a first install, a display change or a
+    // different tile configuration. Never include a media widget or L2 page.
+    auto root = view_.XamlRoot();
+    MONITORINFO info{sizeof(info)};
+    if (!root || !GetMonitorInfoW(MonitorFromWindow(host_, MONITOR_DEFAULTTONEAREST), &info))
+      return;
+    double height = Wh_GetIntValue(QuickHeightKey().c_str(), 0) / 100.;
+    double available = (info.rcWork.bottom - info.rcWork.top) / root.RasterizationScale() - 24;
+    if (height <= l1.MinHeight() || height > std::min(available, l1.MaxHeight()))
+      return;
+    openingHeight_.Save(l1, X::FrameworkElement::MinHeightProperty());
+    l1.MinHeight(height);
+  }
+  void RememberQuickHeight(C::Grid const &l1) {
+    if (!visible_ || !openingHeight_.undo.empty() || alignPasses_ < 4 || !RowsReady())
+      return;
+    if (l1.Visibility() != X::Visibility::Visible ||
+        std::abs(l1.ActualHeight() - view_.ActualHeight()) > 1)
+      return;
+    int height = int(std::lround(l1.ActualHeight() * 100));
+    if (height > 0 && height != savedQuickHeight_) {
+      savedQuickHeight_ = height;
+      Wh_SetIntValue(QuickHeightKey().c_str(), height);
+    }
+  }
+  void RetryLayout() {
+    // Loading can precede realization. Retry on the next pre-render pass,
+    // bounded so an unknown shell template cannot cause a layout loop.
+    if (layoutRetries_ < 3) {
+      ++layoutRetries_;
+      dirty_ = true;
+    }
+  }
+  void Ensure(bool opening = false) {
+    if (restoring_ || !view_ || std::exchange(arranging_, true))
+      return;
+    // Updating the native page extent can synchronously raise LayoutUpdated.
+    // Let this pass finish attaching both slider rows before measuring them.
+    struct Reset {
+      bool &flag;
+      ~Reset() { flag = false; }
+    } reset{arranging_};
+    bool dirty = std::exchange(dirty_, false);
     lastEnsure_ = GetTickCount64();
+    if (opening || !openingLayoutUntil_)
+      openingLayoutUntil_ = lastEnsure_ + 1000;
     try {
       auto l1 = Named(view_, L"L1Grid").try_as<C::Grid>();
-      if (!l1)
+      if (!l1) {
+        RetryLayout();
         return;
+      }
+      HideMediaWidget(opening);
+      if (!dirty && header_ && l1.Visibility() != X::Visibility::Visible) {
+        Footer(l1);
+        return;
+      }
       RefreshVolume();
+      // Reopening an intact view does not require traversing every tile,
+      // creating geometry or reapplying styles. The normal maintenance pass
+      // still handles recycled controls and changes while the panel is open.
+      if (opening && !dirty && grid_ && grid_.IsLoaded() && header_ && header_.IsLoaded() &&
+          grid_.Header() == header_ && quickMixerButton_ && quickMixerButton_.IsLoaded() &&
+          fittedGlyphSize_ == FittedGlyphSize(view_)) {
+        if (auto group = Named(l1, L"SlidersGroup"))
+          PlaceDisplayActions(group, true);
+        return;
+      }
       // Back from Sound: L1Grid visible again; the transparency set for the
       // hiding picture (ExitWithSnapshot) and the mute glyph state are refreshed.
       if (First(l1, 9)) {
@@ -9698,7 +9977,7 @@ class QuickPage {
                   return;
                 // The native entrance animation measures immediately. Settle
                 // footer visibility before revealing QS, not on the 200-ms tick.
-                Footer();
+                Footer(g);
                 RefreshVolume();
                 if (g.Opacity() == 0)
                   g.Opacity(1);
@@ -9722,24 +10001,24 @@ class QuickPage {
             }
         });
       }
-      DarkBlock(l1);
+      auto group = Named(l1, L"SlidersGroup");
+      DarkBlock(l1, group);
       TileRows(l1);
       TileShape(l1);
       Pager();
-      Sliders(l1);
-      PlaceDisplayActions();
+      Sliders(group);
+      ReserveQuickHeight(l1);
+      if (group)
+        PlaceDisplayActions(group, opening);
       FitShortcutGlyphs();
-      Footer();
+      Footer(l1);
       FrameReveal();
-      auto brightness = nativeBright_ ? nativeBright_ : bright_;
-      auto &seen = nativeBright_ ? nativeBrightnessSeen_ : thinSliders_;
-      if (brightness && brightness.IsLoaded() && !seen.count(winrt::get_abi(brightness))) {
-        auto look = nativeBright_
-                        ? SliderLook{nativeBrightnessJournal_, nativeBrightnessRevoke_, seen}
-                        : Look();
-        look.Geometry(brightness);
-        look.Thin(brightness, [](double half) { return X::Thickness{8 - half, 0, 8 - half, 0}; });
-      }
+      RememberQuickHeight(l1);
+      if (grid_ && (!header_ || !header_.IsLoaded() ||
+                    (originalSetQuickRows && quickRowsLayout && !tiledView_.get())))
+        RetryLayout();
+      else if (!dirty_)
+        layoutRetries_ = 0;
     } catch (...) {
       Wh_Log(L"Quick Settings layout: %08X", winrt::to_hresult());
     }
@@ -9752,6 +10031,15 @@ public:
     if (settings_.brightnessEnabled) {
       try {
         ddc_ = std::make_unique<Ddc>();
+        SetVolumePulse(volumePulse_);
+        // Start monitor I/O alongside construction of the tiles and sliders.
+        // A realized native brightness control takes precedence.
+        auto row = NativeBrightnessRow(Named(view_, L"SlidersGroup"));
+        if (!NativeBrightnessUsable(row, NativeBrightnessSlider(row)) && host_) {
+          requestedMonitor_ = MonitorFromWindow(host_, MONITOR_DEFAULTTONEAREST);
+          lastRead_ = GetTickCount64();
+          ddc_->Read(requestedMonitor_);
+        }
       } catch (...) {
         Wh_Log(L"QuickDdcError %08X", winrt::to_hresult());
       }
@@ -9763,34 +10051,57 @@ public:
     // New templates are not announced without tree reports: Ensure also runs
     // every 250 ms of layout activity (opening, paging, page changes).
     Keep(view_.LayoutUpdated(winrt::auto_revoke, [this](auto &&, auto &&) {
-      if (dirty_ || GetTickCount64() - lastEnsure_ > 250 ||
-          fittedGlyphSize_ != FittedGlyphSize(view_))
-        Ensure();
+      if (restoring_ || arranging_ || placingBrightness_)
+        return;
+      bool shown = PanelVisible();
+      bool opening = shown && !visible_;
+      visible_ = shown;
       try {
-        AlignSteps();
+        if (dirty_ || opening || GetTickCount64() - lastEnsure_ > 250 ||
+            fittedGlyphSize_ != FittedGlyphSize(view_) || TemplateArrived())
+          Ensure(opening);
+        else if (shown)
+          // Finish only the missing row on its first layout, before composition.
+          FinishSliderLayout();
+        if (openingHeight_.undo.empty()) {
+          AlignSteps();
+        } else if (RowsReady() || GetTickCount64() >= openingLayoutUntil_) {
+          openingHeight_.Restore();
+          alignPasses_ = 0;
+        }
       } catch (...) {
       }
-      bool shown = PanelVisible();
-      if (shown && !visible_) {
-        visible_ = true;
+      if (opening) {
         try {
           PollNight();
-          Brightness(true);
         } catch (...) {
         }
-      } else
-        visible_ = shown;
+      }
     }));
   }
   X::FrameworkElement View() const { return view_; }
+  void Hidden() {
+    visible_ = false;
+    openingHeight_.Restore();
+  }
   void SetVolumePulse(std::shared_ptr<VolumePulse> pulse) {
     volumePulse_ = std::move(pulse);
+    if (volumePulse_)
+      host_ = volumePulse_->window;
+    if (ddc_)
+      ddc_->SetNotify([pulse = volumePulse_] {
+        if (pulse)
+          pulse->Post();
+      });
     if (quickVolume_)
       quickVolume_->SetPulse(volumePulse_);
   }
   void ProcessVolumeNotifications() {
     if (quickVolume_)
       quickVolume_->ProcessPending();
+    if (!restoring_ && ddc_ && brightRow_ && ddc_->Latest().revision != seenRevision_)
+      if (auto group = Named(view_, L"SlidersGroup"))
+        PlaceDisplayActions(group, false);
   }
   void Dirty() { dirty_ = true; }
   bool ApplySettings(ModSettings const &next) {
@@ -9799,6 +10110,12 @@ public:
         settings_.quickShortcuts != next.quickShortcuts)
       return false;
     auto previous = std::exchange(settings_, next);
+    if (previous.hideMediaWidget != next.hideMediaWidget) {
+      if (next.hideMediaWidget)
+        HideMediaWidget(true);
+      else
+        mediaWidget_.Restore();
+    }
     if (previous.pillQuickTiles != next.pillQuickTiles) {
       if (!next.pillQuickTiles)
         tileShapeJournal_.Restore();
@@ -9826,13 +10143,15 @@ public:
   }
   void Refresh() {
     ProcessVolumeNotifications();
+    bool opening = !visible_;
     visible_ = PanelVisible();
     if (dirty_ || visible_)
-      Ensure();
+      Ensure(opening && visible_);
     try {
+      if (!openingHeight_.undo.empty() && GetTickCount64() >= openingLayoutUntil_)
+        openingHeight_.Restore();
       ContinueNightSearch();
       PollNight();
-      Brightness(false);
     } catch (...) {
     }
   }
@@ -9863,6 +10182,8 @@ public:
     WatchNativeBrightnessTip(nullptr);
     RestoreNativeBrightness();
     RestoreBatteryFooter();
+    openingHeight_.Restore();
+    mediaWidget_.Restore();
     footerVisibilityJournal_.Restore();
     tileShapeJournal_.Restore();
     unavailableBrightness_.Restore();
@@ -9970,10 +10291,12 @@ struct Runtime {
   X::DispatcherTimer timer{nullptr}, discoveryTimer{nullptr};
   winrt::event_token tick{}, discoveryTick{};
   std::vector<winrt::weak_ref<X::FrameworkElement>> discoveryCandidates;
+  std::vector<X::FrameworkElement::Loading_revoker> loadingCandidates;
   unsigned discoveryAttempts = 0;
   bool busy = false, discovering = false;
   winrt::weak_ref<X::FrameworkElement> l2frame;
   int64_t frameToken = 0, frameVisibilityToken = 0;
+  sound::Snapshot lastAudio;
   std::vector<std::unique_ptr<SoundPage>> pages;
   std::vector<std::unique_ptr<QuickPage>> quickPages;
   struct PageWatch {
@@ -10048,7 +10371,8 @@ struct Runtime {
             for (auto const &quick : self->quickPages)
               quick->ProcessVolumeNotifications();
             for (auto const &page : self->pages)
-              page->RefreshMasterNow();
+              if (self->IsCurrentPage(page->Page()))
+                page->RefreshMasterNow();
           }
         } catch (...) {
           Wh_Log(L"MasterPulseError %08X", winrt::to_hresult());
@@ -10169,22 +10493,17 @@ struct Runtime {
     auto frame = l2frame.get().try_as<C::ContentControl>();
     return !frame || frame.Content() == page;
   }
-  void PreparePage(X::FrameworkElement const &page, bool opening) {
-    if (Retired(page) || !IsCurrentPage(page))
-      return;
+  void PreparePage(X::FrameworkElement const &page) {
     for (auto const &item : pages)
       if (item->Page() == page) {
-        if (opening)
-          item->PrepareInitialLayout();
-        else
-          item->BeforeRender();
+        item->BeforeRender();
         return;
       }
-    if ((!page.IsLoaded() && !Parent(page)) || !Named(page, L"OutputGroupTitle"))
+    if (Retired(page) || (!page.IsLoaded() && !Parent(page)) || !Named(page, L"OutputGroupTitle"))
       return;
     RetireOthers(page);
     auto pulse = volumePulse;
-    auto patch = std::make_unique<SoundPage>(page, window, [pulse] {
+    auto patch = std::make_unique<SoundPage>(page, window, lastAudio, [pulse] {
       if (pulse)
         pulse->Post();
     });
@@ -10204,9 +10523,15 @@ struct Runtime {
       return;
     busy = true;
     try {
-      EnsureVolumePulse();
-      ReportSoundPresentation();
-      PreparePage(page, opening);
+      if (IsCurrentPage(page)) {
+        if (opening || pulseWindow != window || !pulseWindow)
+          EnsureVolumePulse();
+        // Content, visibility and show events also report presentation. Don't
+        // enumerate taskbars on every layout pass of an already visible page.
+        if (opening || !presentedSound)
+          ReportSoundPresentation();
+        PreparePage(page);
+      }
     } catch (...) {
       Wh_Log(L"Initial native layout: %08X", winrt::to_hresult());
     }
@@ -10277,7 +10602,7 @@ struct Runtime {
   }
   void WatchPage(X::FrameworkElement const &page) {
     // Discovery also visits pages that the shell is building off-screen.
-    if (Retired(page) || !IsCurrentPage(page))
+    if (!IsCurrentPage(page) || Retired(page))
       return;
     for (auto it = pageWatches.begin(); it != pageWatches.end();)
       if (auto existing = it->page.get()) {
@@ -10359,6 +10684,30 @@ struct Runtime {
         BeforeDisplay(element, false);
     }
   }
+  // Focus bubbles through both the page and the view. If the watched frame
+  // still belongs to this view, its Content callback already tracks navigation.
+  // A new view, a replaced frame or late attachment still needs full discovery.
+  void OnFocus(X::FrameworkElement const &element) {
+    if (stopping || discovering)
+      return;
+    if (auto frame = l2frame.get().try_as<C::ContentControl>();
+        frame && frame.IsLoaded() && quickPages.size() == 1) {
+      auto view = quickPages.front()->View();
+      if (view && view.IsLoaded() && (element == view || element == frame.Content())) {
+        for (auto parent = Parent(frame); parent; parent = Parent(parent))
+          if (parent == view) {
+            Wake();
+            if (auto page = frame.Content().try_as<X::FrameworkElement>();
+                page && Class(page).find(L"ControlCenter.FullScreenPage") != std::wstring::npos) {
+              WatchPage(page);
+              BeforeDisplay(page, false);
+            }
+            return;
+          }
+      }
+    }
+    Discover(element);
+  }
   bool Discover(X::FrameworkElement const &element) {
     if (!element || stopping || discovering)
       return false;
@@ -10399,13 +10748,41 @@ struct Runtime {
     discovering = false;
     return found;
   }
+  // The dispatcher timer can run after Windows has already started showing
+  // the two-row template. Attach to the completed tree on Loading so the
+  // first LayoutUpdated can set the row count before composition.
+  void PrimeQuick(X::FrameworkElement const &child) noexcept {
+    if (stopping || discovering || busy)
+      return;
+    discovering = true;
+    try {
+      for (auto view = child; view; view = Parent(view)) {
+        if (Class(view) != L"ControlCenter.ControlCenterView")
+          continue;
+        loadingCandidates.clear();
+        if (std::none_of(quickPages.begin(), quickPages.end(),
+                         [&](auto const &q) { return q->View() == view; })) {
+          EnsureVolumePulse();
+          Track(view);
+          Wake();
+        }
+        break;
+      }
+    } catch (...) {
+      Wh_Log(L"Quick Settings loading: %08X", winrt::to_hresult());
+    }
+    discovering = false;
+  }
   void QueueDiscovery(X::FrameworkElement const &child) {
     if (stopping)
       return;
     // Connect runs inside InitializeComponent: keep only a weak reference to
     // its completed child, and never query or retain the half-constructed view.
-    if (discoveryCandidates.size() < 64)
+    if (discoveryCandidates.size() < 64) {
       discoveryCandidates.push_back(winrt::make_weak(child));
+      loadingCandidates.push_back(child.Loading(winrt::auto_revoke,
+          [this](X::FrameworkElement const &sender, auto &&) { PrimeQuick(sender); }));
+    }
     if (!discoveryAttempts) {
       discoveryAttempts = 1;
       discoveryTimer.Interval(std::chrono::milliseconds(1));
@@ -10429,6 +10806,7 @@ struct Runtime {
           break;
         }
     if (found || discoveryAttempts++ >= 8) {
+      loadingCandidates.clear();
       discoveryCandidates.clear();
       discoveryAttempts = 0;
     } else {
@@ -10455,7 +10833,7 @@ struct Runtime {
       // output heading while the frame still owns it. Preserve its controls
       // and handlers. RetireOthers handles replacement of the frame content.
       for (auto const &page : pages)
-        if (page->Loaded())
+        if (page->Loaded() && IsCurrentPage(page->Page()))
           page->Refresh();
       for (auto const &q : quickPages)
         q->Refresh();
@@ -10505,6 +10883,7 @@ struct Runtime {
       discoveryTimer.Tick(discoveryTick);
     }
     discoveryCandidates.clear();
+    loadingCandidates.clear();
     for (auto hook : {showHook, uncloakHook, hideHook, cloakHook})
       if (hook)
         UnhookWinEvent(hook);
@@ -10554,6 +10933,9 @@ inline void CALLBACK PanelVisibilityChanged(HWINEVENTHOOK, DWORD event, HWND han
   if (_wcsicmp(name, L"ControlCenterWindow"))
     return;
   if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_CLOAKED) {
+    if (runtime->window == handle && !runtime->busy && !runtime->discovering)
+      for (auto const &quick : runtime->quickPages)
+        quick->Hidden();
     if (runtime->presentedSound == handle)
       runtime->ClearSoundPresentation();
     return;
@@ -10648,7 +11030,7 @@ inline void Discovered(void *object, bool deferred) noexcept {
         if (deferred)
           runtime->QueueDiscovery(element);
         else
-          runtime->Discover(element);
+          runtime->OnFocus(element);
       }
     }
   } catch (...) {
@@ -10756,6 +11138,7 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
   settings.trayMiddleClickMute = readInt(L"taskbar.middleClickMute") != 0;
   settings.volumeWheelStep = sound::VolumeWheelStep(readInt(L"sound.volumeWheelStep"));
   settings.brightnessEnabled = readString(L"quickSettings.brightnessMode") != L"disabled";
+  settings.hideMediaWidget = readInt(L"quickSettings.hideMediaWidget") != 0;
   settings.pillQuickTiles = readString(L"quickSettings.tileShape") == L"pills";
   settings.pillSoundPickers = readString(L"sound.selectorShape") == L"pills";
   settings.sound = sound::ParseSoundOptions(readString(L"sound.microphoneVolumeMode"),

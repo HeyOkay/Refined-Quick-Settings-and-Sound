@@ -8,6 +8,7 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
   settings.trayMiddleClickMute = readInt(L"taskbar.middleClickMute") != 0;
   settings.volumeWheelStep = sound::VolumeWheelStep(readInt(L"sound.volumeWheelStep"));
   settings.brightnessEnabled = readString(L"quickSettings.brightnessMode") != L"disabled";
+  settings.hideMediaWidget = readInt(L"quickSettings.hideMediaWidget") != 0;
   settings.pillQuickTiles = readString(L"quickSettings.tileShape") == L"pills";
   settings.pillSoundPickers = readString(L"sound.selectorShape") == L"pills";
   settings.sound = sound::ParseSoundOptions(readString(L"sound.microphoneVolumeMode"),

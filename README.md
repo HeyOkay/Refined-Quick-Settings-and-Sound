@@ -20,6 +20,7 @@ Everything runs inside the shell's own panels (ShellHost). The system Acrylic, f
 - On devices with a battery, the battery button moves into the **Settings** row.
 - In HDR mode on an external monitor, the added brightness slider adjusts Windows SDR-content brightness (80–480 nits). It does not change HDR peak brightness. The native built-in-display slider remains preferred when available.
 
+- **Hide the media widget** removes the playback card above Quick Settings. Playback continues in the app. This option is off by default.
 - **Rows of tiles** sets 1–4 rows per page with Windows pagination. If the mod cannot recognize the tile grid layout, Windows uses its default row count.
 - **Tile shape** rounds the outer edges of Quick Settings tiles in **Pills** mode.
 

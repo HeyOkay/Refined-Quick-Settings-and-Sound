@@ -47,6 +47,7 @@ is restored when the mod is unloaded.
 - On devices with a battery, the battery button moves into the **Settings** row.
 - In HDR mode on an external monitor, the added brightness slider adjusts Windows SDR-content brightness (80–480 nits). It does not change HDR peak brightness. The native built-in-display slider remains preferred when available.
 
+- **Hide the media widget** removes the playback card above Quick Settings. Playback continues in the app. This option is off by default.
 - **Rows of tiles** sets 1–4 rows per page with Windows pagination. If the mod cannot recognize the tile grid layout, Windows uses its default row count.
 - **Tile shape** rounds the outer edges of Quick Settings tiles in **Pills** mode.
 
@@ -374,6 +375,13 @@ in this source file.
     $options:zh-CN:
     - auto: 自动
     - disabled: 禁用
+  - hideMediaWidget: false
+    $name: Hide the media widget
+    $name:ru-RU: Скрывать медиавиджет
+    $name:es-ES: Ocultar el widget multimedia
+    $name:de-DE: Medienwidget ausblenden
+    $name:pt-BR: Ocultar o widget de mídia
+    $name:zh-CN: 隐藏媒体小组件
   - tileRows: "2"
     $name: Rows of tiles
     $name:ru-RU: Строки плиток

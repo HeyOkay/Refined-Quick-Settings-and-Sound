@@ -3,6 +3,7 @@
 #define WH_MOD_ID L"native-exit-lifetime-test"
 #include <windhawk_api.h>
 #include "exit.h"
+#include "media-widget.h"
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <cstdio>
 #include <stdexcept>
@@ -63,6 +64,96 @@ std::shared_ptr<exit_work::Operation> LastWork() {
   return exit_work::threads.at(GetCurrentThreadId()).operations.back();
 }
 void ExitTests() {
+  {
+    MediaWidgetVisibility media;
+    C::Grid first, second, source;
+    auto visibility = X::UIElement::VisibilityProperty();
+    D::Binding binding;
+    binding.Source(source);
+    binding.Path(X::PropertyPath(L"Visibility"));
+    first.SetBinding(visibility, binding);
+    media.Hide(first);
+    first.Visibility(X::Visibility::Visible);
+    Check(first.Visibility() == X::Visibility::Collapsed, "media session revealed the widget");
+    media.Hide(second);
+    Check(first.GetBindingExpression(visibility) && first.Visibility() == X::Visibility::Visible,
+          "replacing the widget lost the original visibility binding");
+    source.Visibility(X::Visibility::Collapsed);
+    Check(first.Visibility() == X::Visibility::Collapsed, "restored widget ignored its source");
+    media.Restore();
+    Check(second.ReadLocalValue(visibility) == X::DependencyProperty::UnsetValue(),
+          "unloading left a local media visibility override");
+    second.Visibility(X::Visibility::Visible);
+    Check(second.Visibility() == X::Visibility::Visible, "media callback survived restoration");
+    std::puts("PASS: media widget stays hidden across sessions and restores its binding on replacement");
+  }
+  {
+    C::Grid live, retired;
+    BeginExitWork(live);
+    BeginExitWork(retired);
+    CancelExitWork(retired);
+    // Keep distinct objects until the shell discards a batch of old pages.
+    std::vector<C::Grid> pages(30);
+    for (auto const &owner : pages) {
+      BeginExitWork(owner);
+      CancelExitWork(owner);
+    }
+    pages.clear();
+    Pump(50);
+    C::Grid next;
+    BeginExitWork(next);
+    Check(exit_work::Accepts(live) && !exit_work::Accepts(retired) &&
+              exit_work::Accepts(next),
+          "owner cleanup changed the validity of retained pages");
+    {
+      std::lock_guard lock(exit_work::mutex);
+      auto const &owners = exit_work::threads.at(GetCurrentThreadId()).owners;
+      Check(owners.size() == 3, "dead pages still have exit registrations");
+    }
+    CancelExitWork(next);
+    CancelExitWork(live);
+    std::puts("PASS: discarded pages release exit registrations without reviving retired pages");
+  }
+  {
+    // Same ownership chain as ConvertList: the parent's button owns a flyout,
+    // whose list still gets its DataContext from the original parent.
+    std::vector<winrt::weak_ref<C::StackPanel>> parents;
+    std::vector<winrt::weak_ref<C::ListView>> lists;
+    for (int i = 0; i < 30; ++i) {
+      C::StackPanel parent;
+      parent.DataContext(winrt::box_value(L"endpoint"));
+      C::Button button;
+      C::Flyout flyout;
+      C::ListView list;
+      D::Binding inherited;
+      inherited.Mode(D::BindingMode::OneWay);
+      inherited.Source(parent);
+      inherited.Path(X::PropertyPath(L"DataContext"));
+      list.SetBinding(X::FrameworkElement::DataContextProperty(), inherited);
+      list.Items().Append(winrt::box_value(L"output A"));
+      list.Items().Append(winrt::box_value(L"output B"));
+      list.SelectedIndex(1);
+      button.Flyout(flyout);
+      flyout.Content(list);
+      parent.Children().Append(button);
+      parents.push_back(winrt::make_weak(parent));
+      lists.push_back(winrt::make_weak(list));
+      DetachRetiredPicker(button, flyout);
+      Check(!button.Flyout(), "retired button still owns its flyout");
+      Check(flyout.Content() == list && list.SelectedIndex() == 1,
+            "retiring a picker moved its list or changed output selection");
+      C::Flyout replacement;
+      button.Flyout(replacement);
+      DetachRetiredPicker(button, flyout);
+      Check(button.Flyout() == replacement, "cleanup detached a replacement flyout");
+    }
+    Pump(50);
+    for (auto const &parent : parents)
+      Check(!parent.get(), "retired picker still pins the parent");
+    for (auto const &list : lists)
+      Check(!list.get(), "retired picker still pins the list");
+    std::puts("PASS: 30 retired pickers release their lists and parents without changing selection");
+  }
   C::Grid page;
   BeginExitWork(page);
   {

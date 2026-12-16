@@ -143,7 +143,8 @@ int main() {
       auto settings = native::ReadPanelSettings(readInt, readString);
       using Shortcut = sound::QuickShortcut;
       if (!settings.quickSoundAccess || settings.trayMiddleClickMute || settings.volumeWheelStep != 2 ||
-          !settings.brightnessEnabled || settings.quickActionRows != 2 || settings.pillQuickTiles ||
+          !settings.brightnessEnabled || settings.hideMediaWidget || settings.quickActionRows != 2 ||
+          settings.pillQuickTiles ||
           settings.pillSoundPickers || settings.sound.microphoneAuto || !settings.sound.spatialSound ||
           settings.sound.systemVolumeRight != Right::SoundSettings ||
           settings.quickShortcuts[0] != Shortcut::Display || !settings.hidden.empty()) {
@@ -153,6 +154,7 @@ int main() {
       numbers[L"taskbar.openSoundFromVolumeIcon"] = 0;
       numbers[L"taskbar.middleClickMute"] = 1;
       numbers[L"sound.volumeWheelStep"] = 11;
+      numbers[L"quickSettings.hideMediaWidget"] = 1;
       strings[L"quickSettings.brightnessMode"] = L"disabled";
       strings[L"quickSettings.tileRows"] = L"4";
       strings[L"quickSettings.tileShape"] = L"pills";
@@ -166,7 +168,8 @@ int main() {
       strings[L"sound.hiddenApplications[65]"] = L"BeyondGap.exe";
       settings = native::ReadPanelSettings(readInt, readString);
       if (settings.quickSoundAccess || !settings.trayMiddleClickMute || settings.volumeWheelStep != 11 ||
-          settings.brightnessEnabled || settings.quickActionRows != 4 || !settings.pillQuickTiles ||
+          settings.brightnessEnabled || !settings.hideMediaWidget || settings.quickActionRows != 4 ||
+          !settings.pillQuickTiles ||
           !settings.pillSoundPickers || !settings.sound.microphoneAuto || settings.sound.spatialSound ||
           settings.sound.systemVolumeRight != Right::Percentage || settings.quickShortcuts[3] != Shortcut::Graphics ||
           settings.hidden != std::vector<std::wstring>{L"new.exe", L"final.exe"}) {

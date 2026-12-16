@@ -31,7 +31,7 @@ inline void Discovered(void *object, bool deferred) noexcept {
         if (deferred)
           runtime->QueueDiscovery(element);
         else
-          runtime->Discover(element);
+          runtime->OnFocus(element);
       }
     }
   } catch (...) {

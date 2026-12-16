@@ -47,6 +47,7 @@ struct ModSettings {
   std::vector<std::wstring> hidden;
   sound::SoundOptions sound;
   bool brightnessEnabled = true;
+  bool hideMediaWidget = false;
   bool pillQuickTiles = false, pillSoundPickers = false;
   int quickActionRows = 2;
   sound::QuickShortcutSlots quickShortcuts{};
