@@ -77,6 +77,7 @@ inline ModSettings SettingsSnapshot() {
 }
 inline UINT volumePulseMessage = RegisterWindowMessageW(L"Windhawk.NativeSound.VolumePulse.1");
 inline UINT soundShownMessage = RegisterWindowMessageW(L"Windhawk.NativeSound.SoundShown.1");
+inline UINT soundDismissMessage = RegisterWindowMessageW(L"Windhawk.Refined.DismissSound.1");
 inline UINT trayPageMessage = RegisterWindowMessageW(L"Windhawk.Refined.TrayPage.1");
 inline constexpr WCHAR trayPageProperty[] = L"Windhawk.Refined.TrayPage.1";
 inline constexpr WCHAR traySoundBounds[] = L"Windhawk.Refined.SoundHit.1";

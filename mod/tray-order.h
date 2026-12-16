@@ -103,14 +103,46 @@ struct TraySelection {
 struct TrayPress {
   PanelPage dismiss = PanelPage::Closed;
   bool dismissed = false;
+  bool directSound = false;
+  bool reopening = false;
 
-  void Begin(TrayPart button, PanelPage page) {
-    dismiss = ActionFor(button, page) == PanelAction::Dismiss ? page : PanelPage::Closed;
+  void Begin(TrayPart button, PanelPage page, bool soundShortcut = false,
+             PanelPage closing = PanelPage::Closed) {
+    // The flyout can remain visible throughout the next pointer-down.
+    // A close already in progress cannot consume another activation.
+    bool repeat = ActionFor(button, page) == PanelAction::Dismiss;
+    reopening = repeat && page == closing;
+    dismiss = repeat && !reopening ? page : PanelPage::Closed;
     dismissed = false;
+    directSound = button == TrayPart::Sound && soundShortcut;
+  }
+  bool ReleaseSound(bool drop, bool dragged, bool sameButton) const {
+    return directSound && drop && !dragged && sameButton;
   }
   void Changed(PanelPage page) {
     if (dismiss != PanelPage::Closed && page != dismiss)
       dismissed = true;
+  }
+};
+
+// A direct launch publishes the root before the mixer is ready. Track only
+// a shortcut we actually sent. Never infer an opening from a hover or timer.
+struct SoundLaunch {
+  uint64_t openingUntil = 0, reopenUntil = 0;
+  void Sent(uint64_t now) { openingUntil = now + 1200; }
+  PanelPage Press(PanelPage page, uint64_t now) {
+    bool opening = page == PanelPage::Quick && now < openingUntil;
+    *this = {};
+    return opening ? PanelPage::Sound : page;
+  }
+  void AfterHide(uint64_t now) { reopenUntil = now + 450; }
+  bool Changed(PanelPage page, bool hidden, uint64_t now) {
+    if (page == PanelPage::Sound || hidden)
+      openingUntil = 0;
+    bool reopen = hidden && page == PanelPage::Closed && now < reopenUntil;
+    if (hidden || (page != PanelPage::Closed && page != PanelPage::Sound && page != PanelPage::Quick))
+      reopenUntil = 0;
+    return reopen;
   }
 };
 

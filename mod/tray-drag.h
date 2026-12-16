@@ -4,6 +4,12 @@
 namespace native::tray {
 inline UINT trayButtonsMessage = RegisterWindowMessageW(L"Windhawk.Refined.TrayButtons.1");
 inline constexpr PCWSTR buttonOrderKey = L"trayButtonOrder";
+struct TrayPanel {
+  HWND window = nullptr;
+  PanelPage page = PanelPage::Closed;
+};
+inline TrayPanel CurrentPanel(HWND taskbar);
+inline bool SoundShortcutAvailable();
 
 // OmniButton resets to Normal when a flyout closes, even if the pointer
 // hasn't moved. Only restore hover when the taskbar actually owns the hit.
@@ -52,6 +58,10 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   ULONGLONG suppressUntil_ = 0;
   ULONGLONG releasedAt_ = 0;
   TrayPress press_;
+  PanelPage closing_ = PanelPage::Closed;
+  SoundLaunch soundLaunch_;
+  void LaunchSound();
+  void ReleaseSoundClick(TrayPress const &press);
   bool restorePress_ = false;
   winrt::event_token frame_{};
   Journal handlers_;
@@ -168,10 +178,12 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
       }
   }
   void Reset() noexcept {
-    if (drag_.active)
+    if (drag_.active || press_.directSound)
       suppressUntil_ = GetTickCount64() + 250;
     drag_ = {};
     press_ = {};
+    closing_ = PanelPage::Closed;
+    soundLaunch_ = {};
     restorePress_ = false;
     selection_ = {};
     lifted_ = TrayPart::None;
@@ -217,7 +229,11 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     bool pending = std::exchange(restorePress_, false);
     if (!drop || drag.active)
       selection_ = {};
-    if (std::exchange(press_, {}).dismissed && drop)
+    auto press = std::exchange(press_, {});
+    if (drop && !drag.active && !press.dismissed &&
+        (press.directSound || press.dismiss == PanelPage::Quick))
+      closing_ = press.dismiss;
+    if (press.directSound || (press.dismissed && drop))
       suppressUntil_ = GetTickCount64() + 250;
     if (pending && !drag.active && drag.source >= 0) {
       auto const &cell = cells_[drag.source];
@@ -271,7 +287,15 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   }
 
   void Start(int slot, double axis, uint32_t pointer) {
-    press_.Begin(cells_[slot].part, page_);
+    auto part = cells_[slot].part;
+    // XAML can turn the second tap into DoubleTapped. Use the paired mouse
+    // events for Sound, and sample the real window before it loses focus.
+    bool sound = part == TrayPart::Sound && SettingsSnapshot().quickSoundAccess &&
+                 SoundShortcutAvailable();
+    auto page = sound || part == TrayPart::Quick ? CurrentPanel(taskbar_).page : page_;
+    if (sound)
+      page = soundLaunch_.Press(page, GetTickCount64());
+    press_.Begin(part, page, sound, std::exchange(closing_, PanelPage::Closed));
     // The old panel starts closing on down, before Tapped runs on up.
     Request(cells_[slot].part);
     drag_ = {slot, slot, axis};
@@ -302,9 +326,9 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (down) {
       if (drag_.source >= 0)
         Finish(false);
+      suppressUntil_ = 0;
       if (point.Properties().PointerUpdateKind() != winrt::Windows::UI::Input::PointerUpdateKind::LeftButtonPressed)
         return;
-      suppressUntil_ = 0;
       if (Measure(!frame_.value) && axis >= 0 && axis < extent_)
         Start(Slot(axis), axis, args.Pointer().PointerId());
       return;
@@ -328,9 +352,16 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     }
     if (drag_.active)
       args.Handled(true);
-    if (event == X::UIElement::PointerReleasedEvent())
-      Finish(!point.Properties().IsLeftButtonPressed());
-    else if (drag_.active)
+    if (event == X::UIElement::PointerReleasedEvent()) {
+      bool drop = !point.Properties().IsLeftButtonPressed();
+      bool sound = press_.ReleaseSound(drop, drag_.active, Slot(axis) == drag_.source);
+      auto press = press_;
+      Finish(drop);
+      if (sound) {
+        args.Handled(true);
+        ReleaseSoundClick(press);
+      }
+    } else if (drag_.active)
       Paint();
   }
 
@@ -360,6 +391,8 @@ public:
     return nullptr;
   }
   void Request(TrayPart part) {
+    if (part != TrayPart::Sound)
+      soundLaunch_ = {};
     // A timer started for an intermediate page belongs to the old request.
     bool settling = settle_.IsEnabled();
     bool release = selection_.Request(part, GetTickCount64(), selected_);
@@ -375,6 +408,11 @@ public:
     Select(TrayPart::None);
   }
   void SetActive(PanelPage page, bool hidden) {
+    if (soundLaunch_.Changed(page, hidden, GetTickCount64()) &&
+        GetForegroundWindow() == taskbar_ && GetAsyncKeyState(VK_ESCAPE) >= 0)
+      LaunchSound();
+    if (hidden || page != closing_)
+      closing_ = PanelPage::Closed;
     if (page_ == page && selection_.requested != TrayPart::Outside)
       return;
     page_ = page;
@@ -407,7 +445,7 @@ public:
     }
   }
   bool SuppressClick() const {
-    return drag_.active || press_.dismissed || GetTickCount64() < suppressUntil_;
+    return drag_.active || press_.directSound || press_.dismissed || GetTickCount64() < suppressUntil_;
   }
   C::Grid Grid() const { return grid_; }
 

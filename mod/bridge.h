@@ -99,6 +99,7 @@ struct Runtime {
   HWND window = nullptr, pulseWindow = nullptr;
   UINT_PTR soundDismissTimer = 0;
   bool soundReleaseSeen = false;
+  bool deactivating = false;
   winrt::Windows::UI::Composition::Visual soundExit{nullptr};
   winrt::Windows::Foundation::Numerics::float3 soundExitOffset{};
   void EndSoundExit() noexcept {
@@ -166,6 +167,19 @@ struct Runtime {
         presentedPage == tray::PanelPage::Sound || !centerInstance ||
         !PrimaryDown() || !OverSoundButton())
       return false;
+    // During a direct Sound launch the L2 content can already be attached
+    // while the last published page is still the root. Do not retain that
+    // window or animate it out a second time on a rapid repeat press.
+    if (presentedPage == tray::PanelPage::Quick) {
+      try {
+        auto frame = l2frame.get().try_as<C::ContentControl>();
+        if (frame && frame.Visibility() == X::Visibility::Visible && !pages.empty() &&
+            frame.Content() == pages.back()->Page())
+          return false;
+      } catch (...) {
+        return false;
+      }
+    }
     // The tap sends Win+Ctrl+V immediately. The timer only recovers a drag,
     // cancelled gesture or failed shortcut. Activation cancels it on success.
     if (!soundDismissTimer) {
@@ -242,6 +256,7 @@ struct Runtime {
       }
   }
   void ClearPresentation(bool hidden = false) {
+    deactivating = false;
     EndSoundExit();
     CancelSoundDismiss();
     ClearSoundPresentation();
@@ -319,6 +334,23 @@ struct Runtime {
   static LRESULT CALLBACK VolumeProc(HWND handle, UINT message, WPARAM w, LPARAM l,
                                      DWORD_PTR reference) {
     auto self = reinterpret_cast<Runtime *>(reference);
+    if (soundDismissMessage && message == soundDismissMessage) {
+      // A late launch can become visible after the next tray press already
+      // took focus. It won't get a second WM_ACTIVATE on another click.
+      // Never restart a running native exit or dismiss a different page.
+      auto bar = reinterpret_cast<HWND>(w);
+      if (!stopping && !self->deactivating && handle == self->presentedSound &&
+          handle == self->window && WindowShown(handle) && bar && bar == GetForegroundWindow() &&
+          MonitorFromWindow(bar, MONITOR_DEFAULTTONULL) == self->presentedMonitor &&
+          self->appliedSettings.separateTrayButtons && self->appliedSettings.quickSoundAccess &&
+          centerInstance && originalCenterDeactivated) {
+        self->deactivating = true;
+        self->CancelSoundDismiss();
+        self->EndSoundExit();
+        originalCenterDeactivated(centerInstance());
+      }
+      return 0;
+    }
     if (self->soundDismissTimer && handle == self->pulseWindow) {
       if (message == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE && !self->soundExit)
         self->CancelSoundDismiss();
@@ -491,8 +523,8 @@ struct Runtime {
     for (auto const &item : pages)
       if (item->Page() == page)
         return;
-    if (OpenMixerExpanded())
-      return;
+    // Even an expanded list gets a different ItemContainerStyle in Apply.
+    // Let that style land before XAML realizes the native app images.
     auto control = mixer.try_as<C::UserControl>();
     auto content = control ? control.Content() : nullptr;
     if (!content || !Named(content, L"MixerGroupTitle"))
@@ -978,6 +1010,8 @@ inline void CALLBACK PanelVisibilityChanged(HWINEVENTHOOK, DWORD event, HWND han
   if (_wcsicmp(name, L"ControlCenterWindow"))
     return;
   if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_CLOAKED) {
+    if (runtime->window == handle)
+      runtime->deactivating = false;
     if (runtime->window == handle && !runtime->busy && !runtime->discovering)
       for (auto const &quick : runtime->quickPages)
         quick->Hidden();

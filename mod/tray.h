@@ -1279,12 +1279,15 @@ inline void *WINAPI Constructed(void *self) {
   }
   return result;
 }
-inline bool OpenNativeSound() {
-  auto down = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
+inline bool SoundShortcutAvailable() {
   // The shell registers Win+Ctrl+V, including the absence of Alt and Shift.
   // Let the original tap run if the user's keys would change that chord.
-  if (down(VK_MENU) || down(VK_SHIFT) || down('V'))
+  return GetAsyncKeyState(VK_MENU) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 && GetAsyncKeyState('V') >= 0;
+}
+inline bool OpenNativeSound() {
+  if (!SoundShortcutAvailable())
     return false;
+  auto down = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
   INPUT input[6]{};
   UINT count = 0;
   bool winHeld = down(VK_LWIN) || down(VK_RWIN), ctrlHeld = down(VK_CONTROL);
@@ -1306,6 +1309,36 @@ inline bool OpenNativeSound() {
   auto sent = SendInput(count, input, sizeof(INPUT));
   Wh_Log(L"Native Sound shortcut: %u/%u events", sent, count);
   return sent == count;
+}
+inline void ButtonStrip::LaunchSound() {
+  if (!stopping && OpenNativeSound())
+    soundLaunch_.Sent(GetTickCount64());
+}
+inline void ButtonStrip::ReleaseSoundClick(TrayPress const &press) {
+  if (stopping)
+    return;
+  CancelLanguageTap();
+  CancelSoundTap();
+  pendingQuick = {};
+  auto current = CurrentPanel(taskbar_);
+  if (press.reopening && current.page == PanelPage::Sound) {
+    // A very short click can finish before the outgoing HWND is cloaked.
+    // Deliver it on the hide event, unless another press supersedes it.
+    soundLaunch_.AfterHide(GetTickCount64());
+    return;
+  }
+  if (press.dismiss == PanelPage::Sound || current.page == PanelPage::Sound) {
+    // A repeat press normally deactivates the flyout on pointer-down. Never
+    // toggle the root URI here: it can reopen QS after the flyout hides.
+    if (current.page == PanelPage::Sound)
+      closing_ = PanelPage::Sound;
+    if (current.window && current.window == GetForegroundWindow())
+      SetForegroundWindow(taskbar_);
+    if (soundDismissMessage && current.window && GetForegroundWindow() == taskbar_)
+      PostMessageW(current.window, soundDismissMessage, reinterpret_cast<WPARAM>(taskbar_), 0);
+    return;
+  }
+  LaunchSound();
 }
 // The native handler takes TappedRoutedEventArgs by value. In the MSVC ABI the
 // caller passes the address of a temporary and the callee destroys it; the

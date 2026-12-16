@@ -80,11 +80,6 @@ inline bool ActivateTrayPart(TrayPart part) {
   }
 }
 
-struct TrayPanel {
-  HWND window = nullptr;
-  PanelPage page = PanelPage::Closed;
-};
-
 inline TrayPanel CurrentPanel(HWND taskbar) {
   auto monitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL);
   if (!monitor)

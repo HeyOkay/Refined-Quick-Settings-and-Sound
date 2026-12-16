@@ -74,8 +74,11 @@ inline int WINAPI MixerMeasure(void *self, winrt::Windows::Foundation::Size avai
   return originalMeasureMixer(self, available, desired);
 }
 inline void WINAPI CenterLosingFocus(void *self) {
-  if (!stopping && runtime && runtime->KeepForSound())
-    return;
+  if (!stopping && runtime) {
+    if (runtime->KeepForSound())
+      return;
+    runtime->deactivating = true;
+  }
   originalCenterDeactivated(self);
 }
 // Control Center marks the view during a direct L2 launch, including keyboard
@@ -155,12 +158,74 @@ inline HMODULE WINAPI HostLoaded(LPCWSTR path, HANDLE file, DWORD flags) {
     HookControlCenter(result, true);
   return result;
 }
+// AudioHandlers 10.0.26100.8875 keeps the HICON returned for every mixer
+// row, even across page destruction. After enough opens the process runs
+// out of GDI objects and all app images are empty. Only this verified call
+// site borrows the first icon for a given system image list entry. Other
+// callers (including future builds which may free their icons) own copies.
+namespace mixer_icons {
+inline decltype(&SHGetFileInfoW) original = nullptr;
+inline std::mutex mutex;
+inline std::map<std::pair<DWORD_PTR, int>, HICON> icons;
+
+inline bool KnownMixerCaller(void *caller) {
+  auto base = reinterpret_cast<const BYTE *>(GetModuleHandleW(L"AudioHandlers.dll"));
+  if (!base || reinterpret_cast<uintptr_t>(caller) - reinterpret_cast<uintptr_t>(base) != 0x6209d)
+    return false;
+  auto dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+  auto nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+  return nt->FileHeader.TimeDateStamp == 0xf5970813 &&
+         nt->OptionalHeader.SizeOfImage == 0xd7000 && nt->OptionalHeader.CheckSum == 0xd9aae;
+}
+
+inline DWORD_PTR WINAPI FileInfo(LPCWSTR path, DWORD attributes, SHFILEINFOW *info,
+                                 UINT size, UINT flags) {
+  if (stopping || flags != SHGFI_ICON || attributes || size != sizeof(*info) || !info || !path ||
+      !KnownMixerCaller(__builtin_return_address(0)))
+    return original(path, attributes, info, size, flags);
+
+  SHFILEINFOW index{};
+  auto list = original(path, 0, &index, sizeof(index), SHGFI_SYSICONINDEX);
+  if (!list || index.iIcon < 0)
+    return original(path, attributes, info, size, flags);
+  auto key = std::pair{list, index.iIcon};
+  {
+    std::lock_guard lock(mutex);
+    auto it = icons.find(key);
+    if (it != icons.end()) {
+      *info = {};
+      info->iIcon = index.iIcon;
+      info->hIcon = it->second;
+      return 1;
+    }
+  }
+  // Don't hold a lock across shell calls. AudioHandlers keeps ownership of
+  // the original handles, which can still be in use when the mod unloads.
+  auto result = original(path, attributes, info, size, flags);
+  if (result && info->hIcon && info->iIcon == index.iIcon)
+    try {
+      std::lock_guard lock(mutex);
+      if (icons.size() < 128)
+        icons.emplace(key, info->hIcon);
+    } catch (...) {
+      // The original result is usable even if we cannot remember it.
+    }
+  return result;
+}
+} // namespace mixer_icons
+
 inline bool InitializeHost() {
   auto kernel = GetModuleHandleW(L"kernelbase.dll");
   auto load =
       kernel ? reinterpret_cast<HostLoad>(GetProcAddress(kernel, "LoadLibraryExW")) : nullptr;
   if (!load || !WindhawkUtils::SetFunctionHook(load, HostLoaded, &originalHostLoad))
     return false;
+  // The shellfolders API set used by AudioHandlers resolves directly to
+  // Windows.Storage, bypassing the Shell32 wrapper.
+  if (auto storage = GetModuleHandleW(L"windows.storage.dll"))
+    if (auto fileInfo = reinterpret_cast<decltype(&SHGetFileInfoW)>(
+            GetProcAddress(storage, "SHGetFileInfoW")))
+      WindhawkUtils::SetFunctionHook(fileInfo, mixer_icons::FileInfo, &mixer_icons::original);
   if (auto controlCenter = GetModuleHandleW(L"ControlCenter.dll"))
     return HookControlCenter(controlCenter, false);
   Wh_Log(L"Waiting for ControlCenter.dll to be loaded by the shell");

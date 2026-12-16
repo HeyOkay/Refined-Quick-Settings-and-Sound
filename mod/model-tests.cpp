@@ -221,6 +221,48 @@ int main() {
         }
       }
       std::puts("PASS: held tray clicks respect the page at press, including transient QS during dismissal");
+      TrayPress click;
+      for (auto page : {PanelPage::Closed, PanelPage::Sound, PanelPage::Closed}) {
+        click.Begin(TrayPart::Sound, page, true);
+        click.Changed(PanelPage::Quick);
+        click.Changed(PanelPage::Closed);
+        if (!click.ReleaseSound(true, false, true) || (click.dismiss == PanelPage::Sound) !=
+            (page == PanelPage::Sound) || click.ReleaseSound(false, false, true) ||
+            click.ReleaseSound(true, true, true) || click.ReleaseSound(true, false, false))
+          return 80;
+      }
+      click.Begin(TrayPart::Sound, PanelPage::Closed, false);
+      if (click.ReleaseSound(true, false, true))
+        return 81;
+      click.Begin(TrayPart::Network, PanelPage::Closed, true);
+      if (click.ReleaseSound(true, false, true))
+        return 82;
+      std::puts("PASS: Sound releases preserve rapid open-close-open and ignore drag, cancel and other targets");
+      for (auto page : {PanelPage::Sound, PanelPage::Quick}) {
+        click.Begin(ActiveButton(page), page, true, page);
+        click.Changed(PanelPage::Closed);
+        if (click.dismiss != PanelPage::Closed || click.dismissed)
+          return 83;
+      }
+      std::puts("PASS: a new click during Sound or QS exit survives the previous hide");
+      SoundLaunch launch;
+      launch.Sent(100);
+      if (launch.Press(PanelPage::Quick, 220) != PanelPage::Sound ||
+          launch.Press(PanelPage::Quick, 250) != PanelPage::Quick)
+        return 84;
+      launch.Sent(300);
+      if (launch.Press(PanelPage::Closed, 340) != PanelPage::Closed)
+        return 85;
+      launch.AfterHide(400);
+      if (launch.Changed(PanelPage::Quick, false, 455) ||
+          !launch.Changed(PanelPage::Closed, true, 460) ||
+          launch.Changed(PanelPage::Closed, true, 470))
+        return 86;
+      launch.AfterHide(550);
+      launch.Press(PanelPage::Sound, 560);
+      if (launch.Changed(PanelPage::Closed, true, 570))
+        return 87;
+      std::puts("PASS: incoming Sound, interrupted close and superseded reopen each have one action");
       for (double dpi : {1., 1.25, 1.5, 1.75, 2.}) {
         double x = 1754.4, y = 0;
         auto edge = std::round((x + 32) * dpi);

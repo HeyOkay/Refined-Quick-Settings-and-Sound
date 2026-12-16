@@ -1813,6 +1813,7 @@ inline ModSettings SettingsSnapshot() {
 }
 inline UINT volumePulseMessage = RegisterWindowMessageW(L"Windhawk.NativeSound.VolumePulse.1");
 inline UINT soundShownMessage = RegisterWindowMessageW(L"Windhawk.NativeSound.SoundShown.1");
+inline UINT soundDismissMessage = RegisterWindowMessageW(L"Windhawk.Refined.DismissSound.1");
 inline UINT trayPageMessage = RegisterWindowMessageW(L"Windhawk.Refined.TrayPage.1");
 inline constexpr WCHAR trayPageProperty[] = L"Windhawk.Refined.TrayPage.1";
 inline constexpr WCHAR traySoundBounds[] = L"Windhawk.Refined.SoundHit.1";
@@ -10396,14 +10397,46 @@ struct TraySelection {
 struct TrayPress {
   PanelPage dismiss = PanelPage::Closed;
   bool dismissed = false;
+  bool directSound = false;
+  bool reopening = false;
 
-  void Begin(TrayPart button, PanelPage page) {
-    dismiss = ActionFor(button, page) == PanelAction::Dismiss ? page : PanelPage::Closed;
+  void Begin(TrayPart button, PanelPage page, bool soundShortcut = false,
+             PanelPage closing = PanelPage::Closed) {
+    // The flyout can remain visible throughout the next pointer-down.
+    // A close already in progress cannot consume another activation.
+    bool repeat = ActionFor(button, page) == PanelAction::Dismiss;
+    reopening = repeat && page == closing;
+    dismiss = repeat && !reopening ? page : PanelPage::Closed;
     dismissed = false;
+    directSound = button == TrayPart::Sound && soundShortcut;
+  }
+  bool ReleaseSound(bool drop, bool dragged, bool sameButton) const {
+    return directSound && drop && !dragged && sameButton;
   }
   void Changed(PanelPage page) {
     if (dismiss != PanelPage::Closed && page != dismiss)
       dismissed = true;
+  }
+};
+
+// A direct launch publishes the root before the mixer is ready. Track only
+// a shortcut we actually sent. Never infer an opening from a hover or timer.
+struct SoundLaunch {
+  uint64_t openingUntil = 0, reopenUntil = 0;
+  void Sent(uint64_t now) { openingUntil = now + 1200; }
+  PanelPage Press(PanelPage page, uint64_t now) {
+    bool opening = page == PanelPage::Quick && now < openingUntil;
+    *this = {};
+    return opening ? PanelPage::Sound : page;
+  }
+  void AfterHide(uint64_t now) { reopenUntil = now + 450; }
+  bool Changed(PanelPage page, bool hidden, uint64_t now) {
+    if (page == PanelPage::Sound || hidden)
+      openingUntil = 0;
+    bool reopen = hidden && page == PanelPage::Closed && now < reopenUntil;
+    if (hidden || (page != PanelPage::Closed && page != PanelPage::Sound && page != PanelPage::Quick))
+      reopenUntil = 0;
+    return reopen;
   }
 };
 
@@ -10587,6 +10620,7 @@ struct Runtime {
   HWND window = nullptr, pulseWindow = nullptr;
   UINT_PTR soundDismissTimer = 0;
   bool soundReleaseSeen = false;
+  bool deactivating = false;
   winrt::Windows::UI::Composition::Visual soundExit{nullptr};
   winrt::Windows::Foundation::Numerics::float3 soundExitOffset{};
   void EndSoundExit() noexcept {
@@ -10654,6 +10688,19 @@ struct Runtime {
         presentedPage == tray::PanelPage::Sound || !centerInstance ||
         !PrimaryDown() || !OverSoundButton())
       return false;
+    // During a direct Sound launch the L2 content can already be attached
+    // while the last published page is still the root. Do not retain that
+    // window or animate it out a second time on a rapid repeat press.
+    if (presentedPage == tray::PanelPage::Quick) {
+      try {
+        auto frame = l2frame.get().try_as<C::ContentControl>();
+        if (frame && frame.Visibility() == X::Visibility::Visible && !pages.empty() &&
+            frame.Content() == pages.back()->Page())
+          return false;
+      } catch (...) {
+        return false;
+      }
+    }
     // The tap sends Win+Ctrl+V immediately. The timer only recovers a drag,
     // cancelled gesture or failed shortcut. Activation cancels it on success.
     if (!soundDismissTimer) {
@@ -10730,6 +10777,7 @@ struct Runtime {
       }
   }
   void ClearPresentation(bool hidden = false) {
+    deactivating = false;
     EndSoundExit();
     CancelSoundDismiss();
     ClearSoundPresentation();
@@ -10807,6 +10855,23 @@ struct Runtime {
   static LRESULT CALLBACK VolumeProc(HWND handle, UINT message, WPARAM w, LPARAM l,
                                      DWORD_PTR reference) {
     auto self = reinterpret_cast<Runtime *>(reference);
+    if (soundDismissMessage && message == soundDismissMessage) {
+      // A late launch can become visible after the next tray press already
+      // took focus. It won't get a second WM_ACTIVATE on another click.
+      // Never restart a running native exit or dismiss a different page.
+      auto bar = reinterpret_cast<HWND>(w);
+      if (!stopping && !self->deactivating && handle == self->presentedSound &&
+          handle == self->window && WindowShown(handle) && bar && bar == GetForegroundWindow() &&
+          MonitorFromWindow(bar, MONITOR_DEFAULTTONULL) == self->presentedMonitor &&
+          self->appliedSettings.separateTrayButtons && self->appliedSettings.quickSoundAccess &&
+          centerInstance && originalCenterDeactivated) {
+        self->deactivating = true;
+        self->CancelSoundDismiss();
+        self->EndSoundExit();
+        originalCenterDeactivated(centerInstance());
+      }
+      return 0;
+    }
     if (self->soundDismissTimer && handle == self->pulseWindow) {
       if (message == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE && !self->soundExit)
         self->CancelSoundDismiss();
@@ -10979,8 +11044,8 @@ struct Runtime {
     for (auto const &item : pages)
       if (item->Page() == page)
         return;
-    if (OpenMixerExpanded())
-      return;
+    // Even an expanded list gets a different ItemContainerStyle in Apply.
+    // Let that style land before XAML realizes the native app images.
     auto control = mixer.try_as<C::UserControl>();
     auto content = control ? control.Content() : nullptr;
     if (!content || !Named(content, L"MixerGroupTitle"))
@@ -11466,6 +11531,8 @@ inline void CALLBACK PanelVisibilityChanged(HWINEVENTHOOK, DWORD event, HWND han
   if (_wcsicmp(name, L"ControlCenterWindow"))
     return;
   if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_CLOAKED) {
+    if (runtime->window == handle)
+      runtime->deactivating = false;
     if (runtime->window == handle && !runtime->busy && !runtime->discovering)
       for (auto const &quick : runtime->quickPages)
         quick->Hidden();
@@ -11606,8 +11673,11 @@ inline int WINAPI MixerMeasure(void *self, winrt::Windows::Foundation::Size avai
   return originalMeasureMixer(self, available, desired);
 }
 inline void WINAPI CenterLosingFocus(void *self) {
-  if (!stopping && runtime && runtime->KeepForSound())
-    return;
+  if (!stopping && runtime) {
+    if (runtime->KeepForSound())
+      return;
+    runtime->deactivating = true;
+  }
   originalCenterDeactivated(self);
 }
 // Control Center marks the view during a direct L2 launch, including keyboard
@@ -11687,12 +11757,74 @@ inline HMODULE WINAPI HostLoaded(LPCWSTR path, HANDLE file, DWORD flags) {
     HookControlCenter(result, true);
   return result;
 }
+// AudioHandlers 10.0.26100.8875 keeps the HICON returned for every mixer
+// row, even across page destruction. After enough opens the process runs
+// out of GDI objects and all app images are empty. Only this verified call
+// site borrows the first icon for a given system image list entry. Other
+// callers (including future builds which may free their icons) own copies.
+namespace mixer_icons {
+inline decltype(&SHGetFileInfoW) original = nullptr;
+inline std::mutex mutex;
+inline std::map<std::pair<DWORD_PTR, int>, HICON> icons;
+
+inline bool KnownMixerCaller(void *caller) {
+  auto base = reinterpret_cast<const BYTE *>(GetModuleHandleW(L"AudioHandlers.dll"));
+  if (!base || reinterpret_cast<uintptr_t>(caller) - reinterpret_cast<uintptr_t>(base) != 0x6209d)
+    return false;
+  auto dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+  auto nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+  return nt->FileHeader.TimeDateStamp == 0xf5970813 &&
+         nt->OptionalHeader.SizeOfImage == 0xd7000 && nt->OptionalHeader.CheckSum == 0xd9aae;
+}
+
+inline DWORD_PTR WINAPI FileInfo(LPCWSTR path, DWORD attributes, SHFILEINFOW *info,
+                                 UINT size, UINT flags) {
+  if (stopping || flags != SHGFI_ICON || attributes || size != sizeof(*info) || !info || !path ||
+      !KnownMixerCaller(__builtin_return_address(0)))
+    return original(path, attributes, info, size, flags);
+
+  SHFILEINFOW index{};
+  auto list = original(path, 0, &index, sizeof(index), SHGFI_SYSICONINDEX);
+  if (!list || index.iIcon < 0)
+    return original(path, attributes, info, size, flags);
+  auto key = std::pair{list, index.iIcon};
+  {
+    std::lock_guard lock(mutex);
+    auto it = icons.find(key);
+    if (it != icons.end()) {
+      *info = {};
+      info->iIcon = index.iIcon;
+      info->hIcon = it->second;
+      return 1;
+    }
+  }
+  // Don't hold a lock across shell calls. AudioHandlers keeps ownership of
+  // the original handles, which can still be in use when the mod unloads.
+  auto result = original(path, attributes, info, size, flags);
+  if (result && info->hIcon && info->iIcon == index.iIcon)
+    try {
+      std::lock_guard lock(mutex);
+      if (icons.size() < 128)
+        icons.emplace(key, info->hIcon);
+    } catch (...) {
+      // The original result is usable even if we cannot remember it.
+    }
+  return result;
+}
+} // namespace mixer_icons
+
 inline bool InitializeHost() {
   auto kernel = GetModuleHandleW(L"kernelbase.dll");
   auto load =
       kernel ? reinterpret_cast<HostLoad>(GetProcAddress(kernel, "LoadLibraryExW")) : nullptr;
   if (!load || !WindhawkUtils::SetFunctionHook(load, HostLoaded, &originalHostLoad))
     return false;
+  // The shellfolders API set used by AudioHandlers resolves directly to
+  // Windows.Storage, bypassing the Shell32 wrapper.
+  if (auto storage = GetModuleHandleW(L"windows.storage.dll"))
+    if (auto fileInfo = reinterpret_cast<decltype(&SHGetFileInfoW)>(
+            GetProcAddress(storage, "SHGetFileInfoW")))
+      WindhawkUtils::SetFunctionHook(fileInfo, mixer_icons::FileInfo, &mixer_icons::original);
   if (auto controlCenter = GetModuleHandleW(L"ControlCenter.dll"))
     return HookControlCenter(controlCenter, false);
   Wh_Log(L"Waiting for ControlCenter.dll to be loaded by the shell");
@@ -12233,6 +12365,12 @@ inline void WatchLeaves(std::shared_ptr<Record> const &record, X::FrameworkEleme
 namespace native::tray {
 inline UINT trayButtonsMessage = RegisterWindowMessageW(L"Windhawk.Refined.TrayButtons.1");
 inline constexpr PCWSTR buttonOrderKey = L"trayButtonOrder";
+struct TrayPanel {
+  HWND window = nullptr;
+  PanelPage page = PanelPage::Closed;
+};
+inline TrayPanel CurrentPanel(HWND taskbar);
+inline bool SoundShortcutAvailable();
 
 // OmniButton resets to Normal when a flyout closes, even if the pointer
 // hasn't moved. Only restore hover when the taskbar actually owns the hit.
@@ -12281,6 +12419,10 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   ULONGLONG suppressUntil_ = 0;
   ULONGLONG releasedAt_ = 0;
   TrayPress press_;
+  PanelPage closing_ = PanelPage::Closed;
+  SoundLaunch soundLaunch_;
+  void LaunchSound();
+  void ReleaseSoundClick(TrayPress const &press);
   bool restorePress_ = false;
   winrt::event_token frame_{};
   Journal handlers_;
@@ -12397,10 +12539,12 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
       }
   }
   void Reset() noexcept {
-    if (drag_.active)
+    if (drag_.active || press_.directSound)
       suppressUntil_ = GetTickCount64() + 250;
     drag_ = {};
     press_ = {};
+    closing_ = PanelPage::Closed;
+    soundLaunch_ = {};
     restorePress_ = false;
     selection_ = {};
     lifted_ = TrayPart::None;
@@ -12446,7 +12590,11 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     bool pending = std::exchange(restorePress_, false);
     if (!drop || drag.active)
       selection_ = {};
-    if (std::exchange(press_, {}).dismissed && drop)
+    auto press = std::exchange(press_, {});
+    if (drop && !drag.active && !press.dismissed &&
+        (press.directSound || press.dismiss == PanelPage::Quick))
+      closing_ = press.dismiss;
+    if (press.directSound || (press.dismissed && drop))
       suppressUntil_ = GetTickCount64() + 250;
     if (pending && !drag.active && drag.source >= 0) {
       auto const &cell = cells_[drag.source];
@@ -12500,7 +12648,15 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
   }
 
   void Start(int slot, double axis, uint32_t pointer) {
-    press_.Begin(cells_[slot].part, page_);
+    auto part = cells_[slot].part;
+    // XAML can turn the second tap into DoubleTapped. Use the paired mouse
+    // events for Sound, and sample the real window before it loses focus.
+    bool sound = part == TrayPart::Sound && SettingsSnapshot().quickSoundAccess &&
+                 SoundShortcutAvailable();
+    auto page = sound || part == TrayPart::Quick ? CurrentPanel(taskbar_).page : page_;
+    if (sound)
+      page = soundLaunch_.Press(page, GetTickCount64());
+    press_.Begin(part, page, sound, std::exchange(closing_, PanelPage::Closed));
     // The old panel starts closing on down, before Tapped runs on up.
     Request(cells_[slot].part);
     drag_ = {slot, slot, axis};
@@ -12531,9 +12687,9 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     if (down) {
       if (drag_.source >= 0)
         Finish(false);
+      suppressUntil_ = 0;
       if (point.Properties().PointerUpdateKind() != winrt::Windows::UI::Input::PointerUpdateKind::LeftButtonPressed)
         return;
-      suppressUntil_ = 0;
       if (Measure(!frame_.value) && axis >= 0 && axis < extent_)
         Start(Slot(axis), axis, args.Pointer().PointerId());
       return;
@@ -12557,9 +12713,16 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
     }
     if (drag_.active)
       args.Handled(true);
-    if (event == X::UIElement::PointerReleasedEvent())
-      Finish(!point.Properties().IsLeftButtonPressed());
-    else if (drag_.active)
+    if (event == X::UIElement::PointerReleasedEvent()) {
+      bool drop = !point.Properties().IsLeftButtonPressed();
+      bool sound = press_.ReleaseSound(drop, drag_.active, Slot(axis) == drag_.source);
+      auto press = press_;
+      Finish(drop);
+      if (sound) {
+        args.Handled(true);
+        ReleaseSoundClick(press);
+      }
+    } else if (drag_.active)
       Paint();
   }
 
@@ -12589,6 +12752,8 @@ public:
     return nullptr;
   }
   void Request(TrayPart part) {
+    if (part != TrayPart::Sound)
+      soundLaunch_ = {};
     // A timer started for an intermediate page belongs to the old request.
     bool settling = settle_.IsEnabled();
     bool release = selection_.Request(part, GetTickCount64(), selected_);
@@ -12604,6 +12769,11 @@ public:
     Select(TrayPart::None);
   }
   void SetActive(PanelPage page, bool hidden) {
+    if (soundLaunch_.Changed(page, hidden, GetTickCount64()) &&
+        GetForegroundWindow() == taskbar_ && GetAsyncKeyState(VK_ESCAPE) >= 0)
+      LaunchSound();
+    if (hidden || page != closing_)
+      closing_ = PanelPage::Closed;
     if (page_ == page && selection_.requested != TrayPart::Outside)
       return;
     page_ = page;
@@ -12636,7 +12806,7 @@ public:
     }
   }
   bool SuppressClick() const {
-    return drag_.active || press_.dismissed || GetTickCount64() < suppressUntil_;
+    return drag_.active || press_.directSound || press_.dismissed || GetTickCount64() < suppressUntil_;
   }
   C::Grid Grid() const { return grid_; }
 
@@ -13013,11 +13183,6 @@ inline bool ActivateTrayPart(TrayPart part) {
     return false;
   }
 }
-
-struct TrayPanel {
-  HWND window = nullptr;
-  PanelPage page = PanelPage::Closed;
-};
 
 inline TrayPanel CurrentPanel(HWND taskbar) {
   auto monitor = MonitorFromWindow(taskbar, MONITOR_DEFAULTTONULL);
@@ -14988,12 +15153,15 @@ inline void *WINAPI Constructed(void *self) {
   }
   return result;
 }
-inline bool OpenNativeSound() {
-  auto down = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
+inline bool SoundShortcutAvailable() {
   // The shell registers Win+Ctrl+V, including the absence of Alt and Shift.
   // Let the original tap run if the user's keys would change that chord.
-  if (down(VK_MENU) || down(VK_SHIFT) || down('V'))
+  return GetAsyncKeyState(VK_MENU) >= 0 && GetAsyncKeyState(VK_SHIFT) >= 0 && GetAsyncKeyState('V') >= 0;
+}
+inline bool OpenNativeSound() {
+  if (!SoundShortcutAvailable())
     return false;
+  auto down = [](int code) { return (GetAsyncKeyState(code) & 0x8000) != 0; };
   INPUT input[6]{};
   UINT count = 0;
   bool winHeld = down(VK_LWIN) || down(VK_RWIN), ctrlHeld = down(VK_CONTROL);
@@ -15015,6 +15183,36 @@ inline bool OpenNativeSound() {
   auto sent = SendInput(count, input, sizeof(INPUT));
   Wh_Log(L"Native Sound shortcut: %u/%u events", sent, count);
   return sent == count;
+}
+inline void ButtonStrip::LaunchSound() {
+  if (!stopping && OpenNativeSound())
+    soundLaunch_.Sent(GetTickCount64());
+}
+inline void ButtonStrip::ReleaseSoundClick(TrayPress const &press) {
+  if (stopping)
+    return;
+  CancelLanguageTap();
+  CancelSoundTap();
+  pendingQuick = {};
+  auto current = CurrentPanel(taskbar_);
+  if (press.reopening && current.page == PanelPage::Sound) {
+    // A very short click can finish before the outgoing HWND is cloaked.
+    // Deliver it on the hide event, unless another press supersedes it.
+    soundLaunch_.AfterHide(GetTickCount64());
+    return;
+  }
+  if (press.dismiss == PanelPage::Sound || current.page == PanelPage::Sound) {
+    // A repeat press normally deactivates the flyout on pointer-down. Never
+    // toggle the root URI here: it can reopen QS after the flyout hides.
+    if (current.page == PanelPage::Sound)
+      closing_ = PanelPage::Sound;
+    if (current.window && current.window == GetForegroundWindow())
+      SetForegroundWindow(taskbar_);
+    if (soundDismissMessage && current.window && GetForegroundWindow() == taskbar_)
+      PostMessageW(current.window, soundDismissMessage, reinterpret_cast<WPARAM>(taskbar_), 0);
+    return;
+  }
+  LaunchSound();
 }
 // The native handler takes TappedRoutedEventArgs by value. In the MSVC ABI the
 // caller passes the address of a temporary and the callee destroys it; the
