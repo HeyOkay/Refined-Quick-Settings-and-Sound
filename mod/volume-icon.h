@@ -46,6 +46,42 @@ inline PCWSTR VolumeState(float value, bool muted) {
          : value <= .66f ? L"Volume_33"
                          : L"Volume_66";
 }
+// The same 16 DIP QA_Volume is used in the panels and the separate tray
+// button. Use the owner's DPI even before the icon enters the visual tree.
+// Translate only the drawing, leaving layout and the hit target unchanged.
+inline void CenterSpeaker(X::FrameworkElement const &visual, X::FrameworkElement const &owner,
+                          std::wstring_view marker) {
+  namespace A = X::Media::Animation;
+  auto root = owner.XamlRoot();
+  double offset = sound::SpeakerOffset(marker, root ? root.RasterizationScale() : 1.);
+  auto shift = visual.RenderTransform().try_as<M::TranslateTransform>();
+  if (!shift) {
+    shift = M::TranslateTransform();
+    shift.X(offset);
+    visual.RenderTransform(shift);
+    return;
+  }
+  auto from = shift.X();
+  if (from == offset)
+    return;
+  shift.X(offset);
+  if (!visual.IsLoaded() || !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
+    return;
+  A::DoubleAnimation move;
+  move.From(from);
+  move.To(offset);
+  move.Duration(X::DurationHelper::FromTimeSpan(std::chrono::milliseconds(160)));
+  move.FillBehavior(A::FillBehavior::Stop);
+  A::QuadraticEase ease;
+  ease.EasingMode(A::EasingMode::EaseOut);
+  move.EasingFunction(ease);
+  A::Storyboard::SetTarget(move, visual);
+  A::Storyboard::SetTargetProperty(move, L"(UIElement.RenderTransform).(TranslateTransform.X)");
+  A::Storyboard animation;
+  animation.Children().Append(move);
+  animation.Begin();
+}
+
 // AnimatedIcon queues a state change that arrives during a transition and
 // plays it after the current one, so quick presses of a volume button played
 // the earlier animations in turn. A change during a transition starts fresh: a
@@ -217,10 +253,18 @@ public:
   }
   // Always the isolating Grid (the icon inside it is replaced).
   X::FrameworkElement Isolated() { return host_; }
-  void Update(float value, bool muted, bool available = true) {
+  void Update(float value, bool muted, bool available = true,
+              X::FrameworkElement const &centerIn = nullptr) {
     std::wstring state = available ? VolumeState(value, muted) : L"Disabled";
     if (state_ == state)
       return;
+    if (centerIn) {
+      try {
+        CenterSpeaker(host_, centerIn, state);
+      } catch (...) {
+        Wh_Log(L"Volume glyph centering: %08X", winrt::to_hresult());
+      }
+    }
     auto previous = state_;
     state_ = state;
     auto now = GetTickCount64();

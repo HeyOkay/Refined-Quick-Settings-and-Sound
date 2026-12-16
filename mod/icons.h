@@ -3,6 +3,17 @@
 // The two vertical sliders are shared by the Sound device settings buttons.
 namespace sound {
 inline PCWSTR IconMarkup(std::wstring_view name) {
+  // Two switches distinguish Quick Settings from the Sound mixer.
+  if (name == L"quick-settings")
+    return LR"icon(
+<Path Stroke="{ThemeResource SystemControlForegroundBaseHighBrush}" StrokeThickness="2"
+      Data="M6 3.5H18 A3.5 3.5 0 0 1 18 10.5H6 A3.5 3.5 0 0 1 6 3.5Z
+            M6 13.5H18 A3.5 3.5 0 0 1 18 20.5H6 A3.5 3.5 0 0 1 6 13.5Z"/>
+<Ellipse Canvas.Left="16.25" Canvas.Top="5.25" Width="3.5" Height="3.5"
+         Fill="{ThemeResource SystemControlForegroundBaseHighBrush}"/>
+<Ellipse Canvas.Left="4.25" Canvas.Top="15.25" Width="3.5" Height="3.5"
+         Fill="{ThemeResource SystemControlForegroundBaseHighBrush}"/>
+)icon";
   if (name == L"device-settings")
     return LR"icon(
 <Path Stroke="{ThemeResource SystemControlForegroundBaseHighBrush}" StrokeThickness="2"

@@ -228,7 +228,7 @@ class QuickPage {
   }
   void QuickGlyph(float value, bool muted) {
     if (quickIcon_)
-      quickIcon_->Update(value, muted, quickAvailable_);
+      quickIcon_->Update(value, muted, quickAvailable_, view_);
     else if (int glyph = sound::VolumeIcon(value, muted); quickMute_ && glyph != quickGlyph_) {
       quickMute_.Content(VolumeGlyph(view_, glyph));
       quickGlyph_ = glyph;

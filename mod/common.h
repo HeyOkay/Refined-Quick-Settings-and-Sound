@@ -52,6 +52,7 @@ struct ModSettings {
   int quickActionRows = 2;
   sound::QuickShortcutSlots quickShortcuts{};
   bool quickSoundAccess = true, trayMiddleClickMute = false;
+  bool separateTrayButtons = false;
   int volumeWheelStep = 2;
   bool altQuickMixer = true, altSoundMixer = true, altTrayVolume = true,
        altTrayEthernet = true, altQuickVolume = true, altSoundVolume = true,

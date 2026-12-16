@@ -88,6 +88,16 @@ inline bool Hidden(std::vector<std::wstring> const &patterns, std::wstring const
 inline double FittedGlyphSize(double scale) {
   return std::isfinite(scale) && scale >= 1.25 ? 13.6 : 16.;
 }
+// QA_Volume anchors the speaker on the left of its 16 DIP canvas. Center
+// the visible silhouette as the waves change in Quick Settings, Sound and the tray.
+inline double SpeakerOffset(std::wstring_view marker, double scale) {
+  double offset = marker == L"Volume_00" ? 4.2
+                  : marker == L"Volume_01" ? 2.8
+                  : marker == L"Volume_33" ? 1.2
+                  : marker == L"Mute"      ? .4
+                                          : 0.;
+  return scale > 0 && std::isfinite(scale) ? std::round(offset * scale) / scale : offset;
+}
 // A LeftFooter is shared by quick-action pages; only battery commands may
 // move into our header. Unknown and Wi-Fi commands retain their native owner.
 inline bool BatteryFooterAction(std::wstring_view id, std::wstring_view uri, bool batteryIcon) {

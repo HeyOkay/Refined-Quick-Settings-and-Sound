@@ -4,6 +4,7 @@
 #include <windhawk_api.h>
 #include "quick.h"
 #include "settings.h"
+#include "tray-order.h"
 #include <cstdio>
 namespace F = winrt::Windows::Foundation;
 struct Store {
@@ -73,6 +74,48 @@ struct Model : winrt::implements<Model, native::D::ICustomPropertyProvider> {
 };
 int main() {
   try {
+    {
+      using namespace native::tray;
+      auto order = defaultOrder;
+      int tested = 0;
+      do {
+        if (DecodeOrder(EncodeOrder(order)) != order)
+          return 31;
+        for (auto part : order)
+          for (auto target : order) {
+            auto result = MoveButton(order, part, target);
+            if (!std::is_permutation(order.begin(), order.end(), result.begin()) ||
+                std::find(result.begin(), result.end(), part) - result.begin() !=
+                    std::find(order.begin(), order.end(), target) - order.begin())
+              return 32;
+            ++tested;
+          }
+      } while (std::next_permutation(order.begin(), order.end()));
+      if (tested != 3000 || DecodeOrder(12245) != defaultOrder || DecodeOrder(-1) != defaultOrder ||
+          DecodeOrder(123456) != defaultOrder ||
+          EncodeOrder(MoveButton(defaultOrder, TrayPart::Quick, TrayPart::Network)) != 15234)
+        return 33;
+      ButtonDrag drag{1, 1, 48};
+      drag.Move(51.9, 1);
+      if (drag.active)
+        return 34;
+      drag.Move(52, 1);
+      if (!drag.active || drag.Preview(1, 32, 32, 160) != 36)
+        return 35;
+      drag.Move(157, 3);
+      if (drag.Preview(1, 32, 32, 160) != 128 || drag.Preview(3, 128, 32, 160) != 96)
+        return 36;
+      drag.Move(8, 0);
+      if (drag.Preview(0, 0, 32, 160) != 32 || drag.Preview(1, 32, 32, 160) != 0)
+        return 37;
+      ButtonSlide slide;
+      slide.Move(0, 32, 100);
+      slide.Move(50, 0, 100);
+      if (slide.position != 28 || slide.Move(150, 0, 100) || slide.position != 0 ||
+          slide.Move(151, 32, 0) || slide.position != 32)
+        return 38;
+      std::puts("PASS: 3000 tray moves, stored order validation, drag threshold, clamping and reversal");
+    }
     using Right = sound::SystemVolumeRight;
     auto defaults = sound::ParseSoundOptions(L"", L"", L"", L"");
     auto customized = sound::ParseSoundOptions(L"auto", L"deviceSettings", L"deviceSettings", L"disabled");
@@ -142,7 +185,8 @@ int main() {
       auto readString = [&](PCWSTR key) { return strings[key]; };
       auto settings = native::ReadPanelSettings(readInt, readString);
       using Shortcut = sound::QuickShortcut;
-      if (!settings.quickSoundAccess || settings.trayMiddleClickMute || settings.volumeWheelStep != 2 ||
+      if (!settings.quickSoundAccess || settings.trayMiddleClickMute || settings.separateTrayButtons ||
+          settings.volumeWheelStep != 2 ||
           !settings.brightnessEnabled || settings.hideMediaWidget || settings.quickActionRows != 2 ||
           settings.pillQuickTiles ||
           settings.pillSoundPickers || settings.sound.microphoneAuto || !settings.sound.spatialSound ||
@@ -153,6 +197,7 @@ int main() {
       }
       numbers[L"taskbar.openSoundFromVolumeIcon"] = 0;
       numbers[L"taskbar.middleClickMute"] = 1;
+      numbers[L"taskbar.separateButtons"] = 1;
       numbers[L"sound.volumeWheelStep"] = 11;
       numbers[L"quickSettings.hideMediaWidget"] = 1;
       strings[L"quickSettings.brightnessMode"] = L"disabled";
@@ -167,7 +212,8 @@ int main() {
       strings[L"sound.hiddenApplications[32]"] = L"Final.exe";
       strings[L"sound.hiddenApplications[65]"] = L"BeyondGap.exe";
       settings = native::ReadPanelSettings(readInt, readString);
-      if (settings.quickSoundAccess || !settings.trayMiddleClickMute || settings.volumeWheelStep != 11 ||
+      if (settings.quickSoundAccess || !settings.trayMiddleClickMute || !settings.separateTrayButtons ||
+          settings.volumeWheelStep != 11 ||
           settings.brightnessEnabled || !settings.hideMediaWidget || settings.quickActionRows != 4 ||
           !settings.pillQuickTiles ||
           !settings.pillSoundPickers || !settings.sound.microphoneAuto || settings.sound.spatialSound ||
@@ -214,7 +260,26 @@ int main() {
       std::puts("FAIL: fitted glyph size must change only at 125 percent scale");
       return 18;
     }
-    std::puts("PASS: fitted glyphs retain native size below 125 percent scale");
+    // Measured silhouettes on the 125% taskbar. Allow half a device pixel
+    // for centering an odd-width path inside an even-width slot.
+    for (auto [state, center] : std::array<std::pair<PCWSTR, double>, 5>{{
+             {L"Volume_00", 14.5}, {L"Volume_01", 16.5}, {L"Volume_33", 18.5},
+             {L"Volume_66", 20.}, {L"Mute", 19.5}}}) {
+      auto x = center + sound::SpeakerOffset(state, 1.25) * 1.25;
+      if (std::abs(x - 20.) > .51 || !std::isfinite(sound::SpeakerOffset(state, 0))) {
+        std::puts("FAIL: animated speaker centering");
+        return 18;
+      }
+      for (double scale : {1., 1.25, 1.5, 1.75, 2.}) {
+        double pixels = sound::SpeakerOffset(state, scale) * scale;
+        if (std::abs(pixels - std::round(pixels)) > 1e-6 ||
+            sound::SpeakerOffset(L"Disabled", scale) != 0.) {
+          std::puts("FAIL: speaker alignment at fractional DPI");
+          return 18;
+        }
+      }
+    }
+    std::puts("PASS: fitted glyphs retain native size below 125 percent scale and center animated speakers in both panels and tray");
 
     if (!sound::BatteryFooterAction(L"Microsoft.QuickAction.PowerBattery", L"", false) ||
         !sound::BatteryFooterAction(L"", L"ms-settings:batterysaver", false) ||

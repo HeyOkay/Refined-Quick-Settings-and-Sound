@@ -7,7 +7,7 @@
 // @description:de-DE Mehr Optionen für die Schnelleinstellungen und direkter Zugriff auf die Soundeinstellungen
 // @description:pt-BR Mais opções para as configurações rápidas e acesso direto aos ajustes de som
 // @description:zh-CN 快速设置面板的更多选项，快速打开声音设置
-// @version 0.9.13
+// @version 1.0.0
 // @author HeyOkay
 // @github https://github.com/HeyOkay
 // @homepage https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound
@@ -69,6 +69,7 @@ is restored when the mod is unloaded.
 
 **Taskbar**
 
+- **Separate tray buttons** gives Bluetooth, network, volume, battery and Quick Settings their own click targets. Drag a button to reorder the group. Release to save, or press Esc to cancel. Bluetooth and network open the Windows device and network lists. The battery button opens power settings and only appears when Windows shows a battery. Turn the option off to restore the combined button.
 - **Quick access to Sound** opens Sound with a click on the taskbar volume icon.
 - **Middle-click to mute** toggles sound from the volume icon and preserves the volume level. Off by default.
 - **More sound settings** in the volume icon menu opens the classic Sound Control Panel.
@@ -117,6 +118,19 @@ in this source file.
 // ==WindhawkModSettings==
 /*
 - taskbar:
+  - separateButtons: false
+    $name: Separate tray buttons
+    $name:ru-RU: Раздельные кнопки в трее
+    $name:es-ES: Botones separados en la bandeja del sistema
+    $name:de-DE: Separate Schaltflächen im Infobereich
+    $name:pt-BR: Botões separados na bandeja do sistema
+    $name:zh-CN: 分离系统托盘按钮
+    $description: "Bluetooth, network, sound, battery (when available) and Quick Settings"
+    $description:ru-RU: "Bluetooth, сеть, звук, батарея (при наличии) и быстрые настройки"
+    $description:es-ES: "Bluetooth, red, sonido, batería (si está disponible) y configuración rápida"
+    $description:de-DE: "Bluetooth, Netzwerk, Sound, Akku (falls vorhanden) und Schnelleinstellungen"
+    $description:pt-BR: "Bluetooth, rede, som, bateria (quando disponível) e configurações rápidas"
+    $description:zh-CN: "蓝牙、网络、声音、电池（如果有）和快速设置"
   - openSoundFromVolumeIcon: true
     $name: "Quick access to Sound"
     $name:ru-RU: "Быстрый доступ к настройкам звука"

@@ -41,6 +41,7 @@ Everything runs inside the shell's own panels (ShellHost). The system Acrylic, f
 
 **Taskbar**
 
+- **Separate tray buttons** gives Bluetooth, network, volume, battery and Quick Settings their own click targets. Drag a button to reorder the group. Release to save, or press Esc to cancel. Bluetooth and network open the Windows device and network lists. The battery button opens power settings and only appears when Windows shows a battery. Turn the option off to restore the combined button.
 - **Quick access to Sound** opens Sound with a click on the taskbar volume icon.
 - **Middle-click to mute** toggles sound from the volume icon and preserves the volume level. Off by default.
 - **More sound settings** in the volume icon menu opens the classic Sound Control Panel.

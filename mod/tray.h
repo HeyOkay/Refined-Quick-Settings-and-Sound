@@ -214,7 +214,8 @@ struct Record {
   std::shared_ptr<AnimatedVolume> animated;
   unsigned redrawn = 0;
   std::vector<std::function<void()>> glyphRevoke;
-  int displayed = -1, hiddenCount = -1;
+  bool separateSpeaker = false;
+  int hiddenCount = -1;
   unsigned attempts = 0;
   bool attached = false, refreshing = false, glyphScanPending = true, leafWatchesFailed = false;
   std::map<void *, LeafWatch> watchedLeaves;
@@ -461,13 +462,11 @@ inline void WatchLeaves(std::shared_ptr<Record> const &record, X::FrameworkEleme
     it = record->watchedLeaves.erase(it);
   }
 }
-inline bool InControlCenter(X::FrameworkElement element) {
-  while (element) {
-    if (element.Name() == L"ControlCenterButton")
-      return true;
-    element = M::VisualTreeHelper::GetParent(element).try_as<X::FrameworkElement>();
-  }
-  return false;
+} // namespace native::tray
+#include "tray-buttons.h"
+namespace native::tray {
+inline bool InControlCenter(X::FrameworkElement const &element) {
+  return TrayPartOf(element) != TrayPart::None;
 }
 inline void AttachMiddleMute(std::shared_ptr<Record> const &record, X::FrameworkElement const &icon) {
   std::weak_ptr<Record> weak = record;
@@ -816,7 +815,6 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
       record->native = nullptr;
       record->parent = nullptr;
       record->attached = false;
-      record->displayed = -1;
       record->kind = 0;
       record->netState = 0;
     }
@@ -911,8 +909,9 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     parent.Children().Append(replacement);
     record->visual = replacement;
     record->animated = std::move(animated);
+    record->separateSpeaker = TrayPartOf(icon) == TrayPart::Sound;
   }
-  record->animated->Update(state.master, state.muted);
+  record->animated->Update(state.master, state.muted, true, record->separateSpeaker ? icon : nullptr);
   // Never hide the old image before its replacement is attached. No clipping
   // or layout changes: only glyph-leaf opacity, including transition copies.
   try {
@@ -966,7 +965,6 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
         parent.Children().RemoveAt(index);
       record->visual = nullptr;
     }
-    record->displayed = -1;
     throw;
   }
 }
@@ -986,6 +984,12 @@ inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l
     } catch (...) {
       Wh_Log(L"Native Sound fallback: %08X", winrt::to_hresult());
     }
+    return 0;
+  }
+  if (message == WM_DPICHANGED && splitBars && splitBars->contains(window))
+    PostMessageW(window, trayButtonsMessage, 0, 0);
+  if (trayButtonsMessage && message == trayButtonsMessage) {
+    SyncButtons(window, SettingsSnapshot().separateTrayButtons);
     return 0;
   }
   if (message == volumePulseMessage) {
@@ -1018,6 +1022,8 @@ inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l
     return 0;
   }
   if (message == WM_NCDESTROY) {
+    if (splitBars && !updatingButtons)
+      splitBars->erase(window);
     if (soundTap && soundTap->taskbar == window)
       CancelSoundTap();
     {
@@ -1059,6 +1065,7 @@ inline void RefreshSettings() {
     return;
   for (auto taskbar : Taskbars())
     Dispatch(taskbar, [taskbar] {
+      SyncButtons(taskbar, SettingsSnapshot().separateTrayButtons);
       std::vector<std::shared_ptr<Record>> local;
       {
         std::lock_guard lock(recordsMutex);
@@ -1095,6 +1102,9 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
       try {
         r->attempts = 0;
         Refresh(r);
+        if (!updatingButtons && SettingsSnapshot().separateTrayButtons &&
+            TrayPartOf(r->icon.get()) == TrayPart::Combined)
+          PostMessageW(r->taskbar, trayButtonsMessage, 0, 0);
         if ((r->watchedLeaves.empty() || r->leafWatchesFailed) &&
             (r->attached || InControlCenter(r->icon.get())))
           r->timer.Start();
@@ -1277,7 +1287,8 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
   auto &args = *static_cast<X::Input::TappedRoutedEventArgs *>(argsSlot);
   CancelSoundTap();
   auto settings = SettingsSnapshot();
-  if (!stopping && (settings.quickSoundAccess || settings.trayMiddleClickMute))
+  if (!stopping && (settings.quickSoundAccess || settings.trayMiddleClickMute ||
+                    settings.separateTrayButtons))
     try {
       // Intercept the shell's own handler, before it activates Quick Settings.
       // A later UIElement.Tapped subscription cannot cancel an action already
@@ -1286,6 +1297,21 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
       if (Readable(address, sizeof(void *)) && *address) {
         X::FrameworkElement icon{nullptr};
         (*address)->QueryInterface(winrt::guid_of<X::FrameworkElement>(), winrt::put_abi(icon));
+        if (icon && settings.separateTrayButtons) {
+          if (splitBars && args.PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Mouse)
+            for (auto const &[window, bar] : *splitBars)
+              if (bar->SuppressClick(icon)) {
+                args.Handled(true);
+                args = nullptr;
+                return;
+              }
+          auto part = TrayPartOf(icon);
+          if ((part == TrayPart::Network || part == TrayPart::Battery) && ActivateTrayPart(part)) {
+            args.Handled(true);
+            args = nullptr;
+            return;
+          }
+        }
         if (icon && InControlCenter(icon) &&
             Find(icon, [](auto const &child) { return VolumeLeaf(child); })) {
           bool mouse =
@@ -1400,6 +1426,7 @@ inline void AttachExisting() {
       EnsurePulse(taskbar);
       if (auto root = Root(taskbar))
         Walk(root.Content(), taskbar);
+      SyncButtons(taskbar, SettingsSnapshot().separateTrayButtons);
     });
   size_t attached = 0;
   {
@@ -1410,10 +1437,64 @@ inline void AttachExisting() {
   }
   Wh_Log(L"Sound panel: attached %zu volume icons", attached);
 }
+inline void ReleaseRecord(std::shared_ptr<Record> const &record) {
+  try {
+    if (record->timer) {
+      record->timer.Stop();
+      record->timer.Tick(record->tick);
+      record->timer = nullptr;
+    }
+    if (auto icon = record->icon.get()) {
+      if (record->layout.value) {
+        icon.LayoutUpdated(record->layout);
+        record->layout = {};
+      }
+      if (record->loaded.value) {
+        icon.Loaded(record->loaded);
+        record->loaded = {};
+      }
+      if (record->middleGesture) {
+        icon.RemoveHandler(X::UIElement::PointerPressedEvent(), record->middleGesture);
+        icon.RemoveHandler(X::UIElement::PointerReleasedEvent(), record->middleGesture);
+      }
+    }
+    record->middleGesture = nullptr;
+    for (auto &[identity, watch] : record->watchedLeaves)
+      for (auto &revoke : watch.revoke)
+        revoke();
+    record->watchedLeaves.clear();
+    RestoreGlyphs(record);
+    RemoveVisual(record);
+    record->animated.reset();
+    std::lock_guard lock(recordsMutex);
+    auto it = std::find(Records().begin(), Records().end(), record);
+    if (it != Records().end())
+      Records().erase(it);
+  } catch (...) {
+    Wh_Log(L"Tray record cleanup on UI thread %u: %08X",
+           GetCurrentThreadId(), winrt::to_hresult());
+  }
+}
+inline void ReleaseSplitIcons(X::FrameworkElement const &button) {
+  std::vector<std::shared_ptr<Record>> local;
+  {
+    std::lock_guard lock(recordsMutex);
+    for (auto const &record : Records())
+      if (record->thread == GetCurrentThreadId())
+        local.push_back(record);
+  }
+  for (auto const &record : local)
+    for (auto e = record->icon.get(); e; e = Parent(e))
+      if (e == button) {
+        ReleaseRecord(record);
+        break;
+      }
+}
 // All XAML cleanup and the final Record destruction stay on the owner thread.
 // Leave a record in the no_destroy vector if cleanup fails partway through.
 inline void CleanupThreadRecords() {
   CancelSoundTap();
+  splitBars.reset();
   std::vector<std::shared_ptr<Record>> local;
   std::vector<MenuEntry> menus;
   {
@@ -1449,42 +1530,7 @@ inline void CleanupThreadRecords() {
       Wh_Log(L"Tray menu cleanup on UI thread %u: %08X", entry.thread, winrt::to_hresult());
     }
   for (auto const &record : local)
-    try {
-      if (record->timer) {
-        record->timer.Stop();
-        record->timer.Tick(record->tick);
-        record->timer = nullptr;
-      }
-      if (auto icon = record->icon.get()) {
-        if (record->layout.value) {
-          icon.LayoutUpdated(record->layout);
-          record->layout = {};
-        }
-        if (record->loaded.value) {
-          icon.Loaded(record->loaded);
-          record->loaded = {};
-        }
-        if (record->middleGesture) {
-          icon.RemoveHandler(X::UIElement::PointerPressedEvent(), record->middleGesture);
-          icon.RemoveHandler(X::UIElement::PointerReleasedEvent(), record->middleGesture);
-        }
-      }
-      record->middleGesture = nullptr;
-      for (auto &[identity, watch] : record->watchedLeaves)
-        for (auto &revoke : watch.revoke)
-          revoke();
-      record->watchedLeaves.clear();
-      RestoreGlyphs(record);
-      RemoveVisual(record);
-      record->animated.reset();
-      std::lock_guard lock(recordsMutex);
-      auto it = std::find(Records().begin(), Records().end(), record);
-      if (it != Records().end())
-        Records().erase(it);
-    } catch (...) {
-      Wh_Log(L"Tray record cleanup on UI thread %u: %08X",
-             GetCurrentThreadId(), winrt::to_hresult());
-    }
+    ReleaseRecord(record);
 }
 inline void Shutdown() {
   stopping = true;

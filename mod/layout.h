@@ -1737,7 +1737,7 @@ public:
   void MasterGlyph(float value, bool muted) {
     if (masterAnimation_)
       try {
-        masterAnimation_->Update(value, muted);
+        masterAnimation_->Update(value, muted, true, page_);
         return;
       } catch (...) {
         Wh_Log(L"MasterAnimationError %08X", winrt::to_hresult());

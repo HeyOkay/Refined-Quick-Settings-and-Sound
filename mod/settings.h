@@ -6,6 +6,7 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
   ModSettings settings;
   settings.quickSoundAccess = readInt(L"taskbar.openSoundFromVolumeIcon") != 0;
   settings.trayMiddleClickMute = readInt(L"taskbar.middleClickMute") != 0;
+  settings.separateTrayButtons = readInt(L"taskbar.separateButtons") != 0;
   settings.volumeWheelStep = sound::VolumeWheelStep(readInt(L"sound.volumeWheelStep"));
   settings.brightnessEnabled = readString(L"quickSettings.brightnessMode") != L"disabled";
   settings.hideMediaWidget = readInt(L"quickSettings.hideMediaWidget") != 0;

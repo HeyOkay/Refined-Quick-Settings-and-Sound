@@ -7,7 +7,7 @@
 // @description:de-DE Mehr Optionen für die Schnelleinstellungen und direkter Zugriff auf die Soundeinstellungen
 // @description:pt-BR Mais opções para as configurações rápidas e acesso direto aos ajustes de som
 // @description:zh-CN 快速设置面板的更多选项，快速打开声音设置
-// @version 0.9.13
+// @version 1.0.0
 // @author HeyOkay
 // @github https://github.com/HeyOkay
 // @homepage https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound
@@ -69,6 +69,7 @@ is restored when the mod is unloaded.
 
 **Taskbar**
 
+- **Separate tray buttons** gives Bluetooth, network, volume, battery and Quick Settings their own click targets. Drag a button to reorder the group. Release to save, or press Esc to cancel. Bluetooth and network open the Windows device and network lists. The battery button opens power settings and only appears when Windows shows a battery. Turn the option off to restore the combined button.
 - **Quick access to Sound** opens Sound with a click on the taskbar volume icon.
 - **Middle-click to mute** toggles sound from the volume icon and preserves the volume level. Off by default.
 - **More sound settings** in the volume icon menu opens the classic Sound Control Panel.
@@ -117,6 +118,19 @@ in this source file.
 // ==WindhawkModSettings==
 /*
 - taskbar:
+  - separateButtons: false
+    $name: Separate tray buttons
+    $name:ru-RU: Раздельные кнопки в трее
+    $name:es-ES: Botones separados en la bandeja del sistema
+    $name:de-DE: Separate Schaltflächen im Infobereich
+    $name:pt-BR: Botões separados na bandeja do sistema
+    $name:zh-CN: 分离系统托盘按钮
+    $description: "Bluetooth, network, sound, battery (when available) and Quick Settings"
+    $description:ru-RU: "Bluetooth, сеть, звук, батарея (при наличии) и быстрые настройки"
+    $description:es-ES: "Bluetooth, red, sonido, batería (si está disponible) y configuración rápida"
+    $description:de-DE: "Bluetooth, Netzwerk, Sound, Akku (falls vorhanden) und Schnelleinstellungen"
+    $description:pt-BR: "Bluetooth, rede, som, bateria (quando disponível) e configurações rápidas"
+    $description:zh-CN: "蓝牙、网络、声音、电池（如果有）和快速设置"
   - openSoundFromVolumeIcon: true
     $name: "Quick access to Sound"
     $name:ru-RU: "Быстрый доступ к настройкам звука"
@@ -1052,6 +1066,16 @@ inline bool Hidden(std::vector<std::wstring> const &patterns, std::wstring const
 inline double FittedGlyphSize(double scale) {
   return std::isfinite(scale) && scale >= 1.25 ? 13.6 : 16.;
 }
+// QA_Volume anchors the speaker on the left of its 16 DIP canvas. Center
+// the visible silhouette as the waves change in Quick Settings, Sound and the tray.
+inline double SpeakerOffset(std::wstring_view marker, double scale) {
+  double offset = marker == L"Volume_00" ? 4.2
+                  : marker == L"Volume_01" ? 2.8
+                  : marker == L"Volume_33" ? 1.2
+                  : marker == L"Mute"      ? .4
+                                          : 0.;
+  return scale > 0 && std::isfinite(scale) ? std::round(offset * scale) / scale : offset;
+}
 // A LeftFooter is shared by quick-action pages; only battery commands may
 // move into our header. Unknown and Wi-Fi commands retain their native owner.
 inline bool BatteryFooterAction(std::wstring_view id, std::wstring_view uri, bool batteryIcon) {
@@ -1771,6 +1795,17 @@ public:
 // The two vertical sliders are shared by the Sound device settings buttons.
 namespace sound {
 inline PCWSTR IconMarkup(std::wstring_view name) {
+  // Two switches distinguish Quick Settings from the Sound mixer.
+  if (name == L"quick-settings")
+    return LR"icon(
+<Path Stroke="{ThemeResource SystemControlForegroundBaseHighBrush}" StrokeThickness="2"
+      Data="M6 3.5H18 A3.5 3.5 0 0 1 18 10.5H6 A3.5 3.5 0 0 1 6 3.5Z
+            M6 13.5H18 A3.5 3.5 0 0 1 18 20.5H6 A3.5 3.5 0 0 1 6 13.5Z"/>
+<Ellipse Canvas.Left="16.25" Canvas.Top="5.25" Width="3.5" Height="3.5"
+         Fill="{ThemeResource SystemControlForegroundBaseHighBrush}"/>
+<Ellipse Canvas.Left="4.25" Canvas.Top="15.25" Width="3.5" Height="3.5"
+         Fill="{ThemeResource SystemControlForegroundBaseHighBrush}"/>
+)icon";
   if (name == L"device-settings")
     return LR"icon(
 <Path Stroke="{ThemeResource SystemControlForegroundBaseHighBrush}" StrokeThickness="2"
@@ -1841,6 +1876,7 @@ struct ModSettings {
   int quickActionRows = 2;
   sound::QuickShortcutSlots quickShortcuts{};
   bool quickSoundAccess = true, trayMiddleClickMute = false;
+  bool separateTrayButtons = false;
   int volumeWheelStep = 2;
   bool altQuickMixer = true, altSoundMixer = true, altTrayVolume = true,
        altTrayEthernet = true, altQuickVolume = true, altSoundVolume = true,
@@ -2348,6 +2384,42 @@ inline PCWSTR VolumeState(float value, bool muted) {
          : value <= .66f ? L"Volume_33"
                          : L"Volume_66";
 }
+// The same 16 DIP QA_Volume is used in the panels and the separate tray
+// button. Use the owner's DPI even before the icon enters the visual tree.
+// Translate only the drawing, leaving layout and the hit target unchanged.
+inline void CenterSpeaker(X::FrameworkElement const &visual, X::FrameworkElement const &owner,
+                          std::wstring_view marker) {
+  namespace A = X::Media::Animation;
+  auto root = owner.XamlRoot();
+  double offset = sound::SpeakerOffset(marker, root ? root.RasterizationScale() : 1.);
+  auto shift = visual.RenderTransform().try_as<M::TranslateTransform>();
+  if (!shift) {
+    shift = M::TranslateTransform();
+    shift.X(offset);
+    visual.RenderTransform(shift);
+    return;
+  }
+  auto from = shift.X();
+  if (from == offset)
+    return;
+  shift.X(offset);
+  if (!visual.IsLoaded() || !winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
+    return;
+  A::DoubleAnimation move;
+  move.From(from);
+  move.To(offset);
+  move.Duration(X::DurationHelper::FromTimeSpan(std::chrono::milliseconds(160)));
+  move.FillBehavior(A::FillBehavior::Stop);
+  A::QuadraticEase ease;
+  ease.EasingMode(A::EasingMode::EaseOut);
+  move.EasingFunction(ease);
+  A::Storyboard::SetTarget(move, visual);
+  A::Storyboard::SetTargetProperty(move, L"(UIElement.RenderTransform).(TranslateTransform.X)");
+  A::Storyboard animation;
+  animation.Children().Append(move);
+  animation.Begin();
+}
+
 // AnimatedIcon queues a state change that arrives during a transition and
 // plays it after the current one, so quick presses of a volume button played
 // the earlier animations in turn. A change during a transition starts fresh: a
@@ -2519,10 +2591,18 @@ public:
   }
   // Always the isolating Grid (the icon inside it is replaced).
   X::FrameworkElement Isolated() { return host_; }
-  void Update(float value, bool muted, bool available = true) {
+  void Update(float value, bool muted, bool available = true,
+              X::FrameworkElement const &centerIn = nullptr) {
     std::wstring state = available ? VolumeState(value, muted) : L"Disabled";
     if (state_ == state)
       return;
+    if (centerIn) {
+      try {
+        CenterSpeaker(host_, centerIn, state);
+      } catch (...) {
+        Wh_Log(L"Volume glyph centering: %08X", winrt::to_hresult());
+      }
+    }
     auto previous = state_;
     state_ = state;
     auto now = GetTickCount64();
@@ -5464,7 +5544,7 @@ public:
   void MasterGlyph(float value, bool muted) {
     if (masterAnimation_)
       try {
-        masterAnimation_->Update(value, muted);
+        masterAnimation_->Update(value, muted, true, page_);
         return;
       } catch (...) {
         Wh_Log(L"MasterAnimationError %08X", winrt::to_hresult());
@@ -8026,7 +8106,7 @@ class QuickPage {
   }
   void QuickGlyph(float value, bool muted) {
     if (quickIcon_)
-      quickIcon_->Update(value, muted, quickAvailable_);
+      quickIcon_->Update(value, muted, quickAvailable_, view_);
     else if (int glyph = sound::VolumeIcon(value, muted); quickMute_ && glyph != quickGlyph_) {
       quickMute_.Content(VolumeGlyph(view_, glyph));
       quickGlyph_ = glyph;
@@ -11136,6 +11216,7 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
   ModSettings settings;
   settings.quickSoundAccess = readInt(L"taskbar.openSoundFromVolumeIcon") != 0;
   settings.trayMiddleClickMute = readInt(L"taskbar.middleClickMute") != 0;
+  settings.separateTrayButtons = readInt(L"taskbar.separateButtons") != 0;
   settings.volumeWheelStep = sound::VolumeWheelStep(readInt(L"sound.volumeWheelStep"));
   settings.brightnessEnabled = readString(L"quickSettings.brightnessMode") != L"disabled";
   settings.hideMediaWidget = readInt(L"quickSettings.hideMediaWidget") != 0;
@@ -11385,7 +11466,8 @@ struct Record {
   std::shared_ptr<AnimatedVolume> animated;
   unsigned redrawn = 0;
   std::vector<std::function<void()>> glyphRevoke;
-  int displayed = -1, hiddenCount = -1;
+  bool separateSpeaker = false;
+  int hiddenCount = -1;
   unsigned attempts = 0;
   bool attached = false, refreshing = false, glyphScanPending = true, leafWatchesFailed = false;
   std::map<void *, LeafWatch> watchedLeaves;
@@ -11632,13 +11714,724 @@ inline void WatchLeaves(std::shared_ptr<Record> const &record, X::FrameworkEleme
     it = record->watchedLeaves.erase(it);
   }
 }
-inline bool InControlCenter(X::FrameworkElement element) {
-  while (element) {
-    if (element.Name() == L"ControlCenterButton")
-      return true;
-    element = M::VisualTreeHelper::GetParent(element).try_as<X::FrameworkElement>();
+} // namespace native::tray
+
+
+
+
+
+namespace native::tray {
+// Stable IDs for Windhawk storage, independent of display names and locale.
+// Keep the battery's position even on a taskbar where it is currently absent.
+enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined };
+using ButtonOrder = std::array<TrayPart, 5>;
+inline constexpr ButtonOrder defaultOrder{TrayPart::Bluetooth, TrayPart::Network, TrayPart::Sound,
+                                         TrayPart::Battery, TrayPart::Quick};
+
+inline int EncodeOrder(ButtonOrder const &order) {
+  int value = 0;
+  for (auto part : order)
+    value = value * 10 + static_cast<int>(part);
+  return value;
+}
+inline ButtonOrder DecodeOrder(int value) {
+  ButtonOrder order{};
+  for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    auto part = static_cast<TrayPart>(value % 10);
+    if (part < TrayPart::Bluetooth || part > TrayPart::Quick ||
+        std::find(order.begin(), order.end(), part) != order.end())
+      return defaultOrder;
+    *it = part;
+    value /= 10;
   }
-  return false;
+  return value == 0 ? order : defaultOrder;
+}
+inline ButtonOrder MoveButton(ButtonOrder order, TrayPart source, TrayPart target) {
+  auto a = std::find(order.begin(), order.end(), source);
+  auto b = std::find(order.begin(), order.end(), target);
+  if (a != order.end() && b != order.end()) {
+    if (a < b)
+      std::rotate(a, a + 1, b + 1);
+    else if (a > b)
+      std::rotate(b, a, a + 1);
+  }
+  return order;
+}
+
+// Work in DIPs rather than fixed slots: the battery can include a percentage.
+struct ButtonSlide {
+  double position = 0, from = 0, target = 0, since = 0, duration = 0;
+
+  void Reset(double at) { position = from = target = at; }
+  bool Move(double now, double next, double ms) {
+    if (ms <= 0) {
+      Reset(next);
+      return false;
+    }
+    if (position != target) {
+      double t = std::clamp(1. - (now - since) / duration, 0., 1.);
+      position = target + (from - target) * t * t * t;
+    }
+    if (target != next || duration != ms) {
+      from = position;
+      since = now;
+      duration = ms;
+      target = next;
+    }
+    return position != target;
+  }
+};
+
+struct ButtonDrag {
+  int source = -1, target = -1;
+  double start = 0, offset = 0;
+  bool active = false;
+  void Move(double axis, int slot) {
+    offset = axis - start;
+    if (std::abs(offset) >= 4.)
+      active = true;
+    if (active)
+      target = slot;
+  }
+  double Preview(int index, double origin, double width, double extent) const {
+    if (!active)
+      return origin;
+    if (index == source)
+      return std::clamp(origin + offset, 0., (std::max)(0., extent - width));
+    if (index > source && index <= target)
+      return origin - width;
+    if (index < source && index >= target)
+      return origin + width;
+    return origin;
+  }
+};
+} // namespace native::tray
+
+namespace native::tray {
+inline UINT trayButtonsMessage = RegisterWindowMessageW(L"Windhawk.Refined.TrayButtons.1");
+inline constexpr PCWSTR buttonOrderKey = L"trayButtonOrder";
+
+// Keep each live OmniButton in the same XAML tree throughout a drag. During
+// preview only translations change. A successful drop updates the grid once.
+class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
+  struct Cell {
+    TrayPart part;
+    C::ItemsControl button;
+    M::TranslateTransform shift;
+    ButtonSlide slide;
+    double origin = 0, size = 0;
+  };
+  C::Grid grid_;
+  std::vector<Cell> cells_;
+  ButtonOrder order_ = defaultOrder;
+  ButtonDrag drag_;
+  TrayPart lifted_ = TrayPart::None;
+  HWND taskbar_ = nullptr;
+  bool vertical_ = false, animate_ = true;
+  double extent_ = 0;
+  uint32_t pointer_ = 0;
+  ULONGLONG suppressUntil_ = 0;
+  ULONGLONG releasedAt_ = 0;
+  winrt::event_token frame_{};
+  Journal handlers_;
+
+  void Arrange(ButtonOrder order) {
+    order_ = order;
+    auto rank = [&](TrayPart p) { return std::find(order.begin(), order.end(), p); };
+    std::sort(cells_.begin(), cells_.end(),
+              [&](auto const &a, auto const &b) { return rank(a.part) < rank(b.part); });
+    int index = 0;
+    for (auto const &cell : cells_) {
+      if (vertical_)
+        C::Grid::SetRow(cell.button, index++);
+      else
+        C::Grid::SetColumn(cell.button, index++);
+    }
+  }
+
+  bool Measure(bool reset) {
+    extent_ = 0;
+    for (auto &cell : cells_) {
+      cell.origin = extent_;
+      cell.size = vertical_ ? cell.button.ActualHeight() : cell.button.ActualWidth();
+      if (!(cell.size > 0))
+        return false;
+      if (reset)
+        cell.slide.Reset(extent_);
+      extent_ += cell.size;
+    }
+    return true;
+  }
+
+  int Slot(double axis) const {
+    for (size_t i = 0; i < cells_.size(); ++i)
+      if (axis < cells_[i].origin + cells_[i].size)
+        return static_cast<int>(i);
+    return static_cast<int>(cells_.size()) - 1;
+  }
+
+  void StopFrames() noexcept {
+    auto token = std::exchange(frame_, {});
+    if (token.value)
+      try {
+        M::CompositionTarget::Rendering(token);
+      } catch (...) {
+      }
+  }
+  void Reset() noexcept {
+    if (drag_.active)
+      suppressUntil_ = GetTickCount64() + 250;
+    drag_ = {};
+    lifted_ = TrayPart::None;
+    StopFrames();
+    for (auto &cell : cells_)
+      try {
+        cell.shift.X(0);
+        cell.shift.Y(0);
+        C::Canvas::SetZIndex(cell.button, 0);
+      } catch (...) {
+      }
+  }
+
+  void Paint() {
+    // Match HaloBattery: short follow, slightly slower neighbors, then settle.
+    const double now = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now().time_since_epoch()).count();
+    double width = drag_.active ? cells_[drag_.source].size : 0.;
+    bool moving = false;
+    for (int i = 0; i < static_cast<int>(cells_.size()); ++i) {
+      auto &cell = cells_[i];
+      bool lifted = lifted_ == cell.part;
+      double ms = lifted ? (drag_.active ? 54. : 130.) : 165.;
+      double to = drag_.Preview(i, cell.origin, width, extent_);
+      moving |= cell.slide.Move(now, to, animate_ ? ms : 0.);
+      double delta = cell.slide.position - cell.origin;
+      if (vertical_)
+        cell.shift.Y(delta);
+      else
+        cell.shift.X(delta);
+    }
+    if (!moving && drag_.source < 0) {
+      for (auto &cell : cells_)
+        if (cell.part == lifted_)
+          C::Canvas::SetZIndex(cell.button, 0);
+      lifted_ = TrayPart::None;
+      StopFrames();
+    }
+  }
+
+  void Finish(bool drop) {
+    auto drag = std::exchange(drag_, {});
+    if (drag.active) {
+      suppressUntil_ = GetTickCount64() + 250;
+      if (drop && drag.source != drag.target) {
+        auto order = MoveButton(order_, cells_[drag.source].part, cells_[drag.target].part);
+        if (Wh_SetIntValue(buttonOrderKey, EncodeOrder(order))) {
+          Arrange(order);
+          Measure(false);
+          for (HWND window : Taskbars())
+            if (window != taskbar_)
+              PostMessageW(window, trayButtonsMessage, 0, 0);
+        } else {
+          Wh_Log(L"Unable to save tray button order");
+        }
+      }
+    }
+    Paint();
+  }
+
+  void Render() {
+    if (stopping || !grid_.IsLoaded()) {
+      Reset();
+      return;
+    }
+    if (drag_.source >= 0) {
+      // Input state can change before XAML dispatches PointerReleased. Allow
+      // the routed event to commit, even if a frame runs first. Only use
+      // asynchronous button state to recover from a missing release.
+      int key = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+      auto now = GetTickCount64();
+      if (GetAsyncKeyState(key) < 0)
+        releasedAt_ = 0;
+      else if (!releasedAt_)
+        releasedAt_ = now;
+      if (GetAsyncKeyState(VK_ESCAPE) < 0 || (releasedAt_ && now - releasedAt_ >= 120)) {
+        Finish(false);
+        return;
+      }
+    }
+    Paint();
+  }
+
+  void Start(int slot, double axis, uint32_t pointer) {
+    drag_ = {slot, slot, axis};
+    pointer_ = pointer;
+    releasedAt_ = 0;
+    animate_ = winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
+    if (!frame_.value)
+      frame_ = M::CompositionTarget::Rendering([weak = weak_from_this()](auto &&, auto &&) {
+        if (auto self = weak.lock())
+          try {
+            self->Render();
+          } catch (...) {
+            self->Reset();
+          }
+      });
+  }
+
+  void Pointer(X::RoutedEvent const &event, X::Input::PointerRoutedEventArgs const &args) {
+    if (stopping || args.Pointer().PointerDeviceType() != winrt::Windows::Devices::Input::PointerDeviceType::Mouse)
+      return;
+    bool down = event == X::UIElement::PointerPressedEvent();
+    if (!down && (drag_.source < 0 || args.Pointer().PointerId() != pointer_))
+      return;
+    auto point = args.GetCurrentPoint(grid_);
+    auto pos = point.Position();
+    double axis = vertical_ ? pos.Y : pos.X;
+    double cross = vertical_ ? pos.X : pos.Y;
+    if (down) {
+      if (drag_.source >= 0)
+        Finish(false);
+      if (point.Properties().PointerUpdateKind() != winrt::Windows::UI::Input::PointerUpdateKind::LeftButtonPressed)
+        return;
+      suppressUntil_ = 0;
+      if (Measure(!frame_.value) && axis >= 0 && axis < extent_)
+        Start(Slot(axis), axis, args.Pointer().PointerId());
+      return;
+    }
+    if (event == X::UIElement::PointerCanceledEvent() || GetAsyncKeyState(VK_ESCAPE) < 0 ||
+        axis < 0 || axis >= extent_ || cross < 0 ||
+        cross >= (vertical_ ? grid_.ActualWidth() : grid_.ActualHeight())) {
+      Finish(false);
+      return;
+    }
+    bool wasActive = drag_.active;
+    drag_.Move(axis, Slot(axis));
+    if (!wasActive && drag_.active) {
+      lifted_ = cells_[drag_.source].part;
+      for (auto &cell : cells_)
+        C::Canvas::SetZIndex(cell.button, cell.part == lifted_ ? 1 : 0);
+      // A child Button may already own capture. Its routed events bubble up
+      // to us as well, so no takeover is required if this call returns false.
+      if (point.Properties().IsLeftButtonPressed())
+        grid_.CapturePointer(args.Pointer());
+    }
+    if (drag_.active)
+      args.Handled(true);
+    if (event == X::UIElement::PointerReleasedEvent())
+      Finish(!point.Properties().IsLeftButtonPressed());
+    else if (drag_.active)
+      Paint();
+  }
+
+public:
+  ~ButtonStrip() { StopFrames(); }
+  bool SuppressClick() const { return drag_.active || GetTickCount64() < suppressUntil_; }
+  C::Grid Grid() const { return grid_; }
+
+  void Add(TrayPart part, C::ItemsControl const &button) {
+    Cell cell{part, button, M::TranslateTransform{}, {}};
+    cell.button.RenderTransform(cell.shift);
+    cells_.push_back(std::move(cell));
+  }
+
+  void Reload() {
+    auto order = DecodeOrder(Wh_GetIntValue(buttonOrderKey, 0));
+    if (order != order_) {
+      Reset();
+      Arrange(order);
+    }
+  }
+
+  void Attach(HWND taskbar, bool vertical) {
+    taskbar_ = taskbar;
+    vertical_ = vertical;
+    grid_.Name(L"RefinedTrayButtons");
+    for (size_t i = 0; i < cells_.size(); ++i) {
+      if (vertical) {
+        C::RowDefinition row;
+        row.Height(X::GridLengthHelper::Auto());
+        grid_.RowDefinitions().Append(row);
+      } else {
+        C::ColumnDefinition column;
+        column.Width(X::GridLengthHelper::Auto());
+        grid_.ColumnDefinitions().Append(column);
+      }
+    }
+    Arrange(DecodeOrder(Wh_GetIntValue(buttonOrderKey, 0)));
+    for (auto const &cell : cells_)
+      grid_.Children().Append(cell.button);
+
+    for (auto event : {X::UIElement::PointerPressedEvent(), X::UIElement::PointerMovedEvent(),
+                       X::UIElement::PointerReleasedEvent(), X::UIElement::PointerCanceledEvent()}) {
+      auto handler = winrt::box_value(X::Input::PointerEventHandler(
+          [weak = weak_from_this(), event](auto const &, auto const &args) {
+            if (auto self = weak.lock())
+              try {
+                self->Pointer(event, args);
+              } catch (...) {
+                self->Reset();
+                Wh_Log(L"Tray reorder: %08X", winrt::to_hresult());
+              }
+          }));
+      handlers_.undo.push_back([grid = grid_, event, handler] { grid.RemoveHandler(event, handler); });
+      grid_.AddHandler(event, handler, true);
+    }
+  }
+};
+} // namespace native::tray
+
+namespace native::tray {
+inline void ReleaseSplitIcons(X::FrameworkElement const &button);
+
+inline TrayPart TrayPartOf(X::FrameworkElement const &icon) {
+  for (auto node = icon; node; node = Parent(node)) {
+    auto name = node.Name();
+    if (name == L"ControlCenterButton")
+      return TrayPart::Combined;
+    if (name == L"RefinedTrayNetwork")
+      return TrayPart::Network;
+    if (name == L"RefinedTraySound")
+      return TrayPart::Sound;
+    if (name == L"RefinedTrayBattery")
+      return TrayPart::Battery;
+  }
+  return TrayPart::None;
+}
+
+inline bool LaunchTrayUri(PCWSTR uri) {
+  SHELLEXECUTEINFOW info{sizeof(info)};
+  info.fMask = SEE_MASK_FLAG_NO_UI;
+  info.lpVerb = L"open";
+  info.lpFile = uri;
+  info.nShow = SW_SHOWNORMAL;
+  return ShellExecuteExW(&info);
+}
+
+inline bool ActivateTrayPart(TrayPart part) {
+  if (stopping)
+    return false;
+  switch (part) {
+  case TrayPart::Bluetooth:
+    return LaunchTrayUri(L"ms-controlcenter:bluetooth") ||
+           LaunchTrayUri(L"ms-actioncenter:controlcenter/bluetooth");
+  case TrayPart::Network:
+    return LaunchTrayUri(L"ms-availablenetworks:");
+  case TrayPart::Battery:
+    return LaunchTrayUri(L"ms-settings:powersleep");
+  case TrayPart::Quick:
+    return LaunchTrayUri(L"ms-controlcenter:") || LaunchTrayUri(L"ms-actioncenter:controlcenter");
+  default:
+    return false;
+  }
+}
+
+// The shell already owns the live IconViewModels, including their tooltips,
+// commands and layered glyphs. Feed each one through its own instance of the
+// shell's data template. Never mutate the shell's collection or move its views.
+struct TrayModels {
+  IInspectable network{nullptr}, volume{nullptr}, battery{nullptr};
+  C::ToolTip tooltip{nullptr};
+  double glyph = 16;
+
+  bool Read(C::ItemsControl const &group) {
+    auto items = group.Items();
+    if (items.Size() < 2 || items.Size() > 3 || !group.ItemTemplate() || !group.Style())
+      return false;
+    for (auto const &model : items) {
+      auto icon = tray::Find(group, [&](auto const &element) {
+        return element.DataContext() == model && Class(element) == L"SystemTray.IconView";
+      });
+      if (!icon)
+        return false;
+      if (!tooltip)
+        tooltip = C::ToolTipService::GetToolTip(icon).try_as<C::ToolTip>();
+      if (auto leaf = tray::Find(icon, VolumeLeaf)) {
+        if (volume)
+          return false;
+        volume = model;
+        double size = LeafSize(leaf);
+        if (size >= 10 && size <= 32)
+          glyph = size;
+      } else if (tray::Find(icon, [](auto const &node) {
+                   return Class(node) == L"SystemTray.BatteryIconContent";
+                 })) {
+        if (battery)
+          return false;
+        battery = model;
+      } else if (tray::Find(icon, [](auto const &node) {
+                   auto code = LeafCode(node);
+                   return NetworkLeaf(node) || Class(node) == L"SystemTray.NetworkIconContent" ||
+                          code == 0xe701 || (code >= 0xe870 && code <= 0xe874) ||
+                          (code >= 0xec3c && code <= 0xec3f);
+                 })) {
+        if (network)
+          return false;
+        network = model;
+      } else {
+        return false;
+      }
+    }
+    return network && volume;
+  }
+};
+
+class SplitTray {
+  C::ItemsControl original_{nullptr};
+  C::StackPanel panel_{nullptr};
+  C::ItemsPanelTemplate singleItem_{nullptr};
+  std::shared_ptr<ButtonStrip> strip_ = std::make_shared<ButtonStrip>();
+  Journal changes_;
+  double slot_ = 32;
+  bool vertical_ = false;
+  double scale_ = 1.;
+  std::shared_ptr<bool> changed_ = std::make_shared<bool>(false);
+
+  C::ItemsControl Button(TrayPart part, PCWSTR name) {
+    auto item = X::Markup::XamlReader::Load(
+        LR"(<tray:OmniButton xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tray="using:SystemTray"/>)")
+                    .as<C::ItemsControl>();
+    item.Name(name);
+    item.Style(original_.Style());
+    item.Padding(original_.Padding());
+    item.HorizontalContentAlignment(X::HorizontalAlignment::Stretch);
+    item.VerticalContentAlignment(X::VerticalAlignment::Stretch);
+    item.IsTabStop(false);
+    if (vertical_)
+      item.MinHeight(slot_);
+    else
+      item.MinWidth(slot_);
+    item.ItemsPanel(singleItem_);
+    strip_->Add(part, item);
+    return item;
+  }
+
+  // The full-size IconView goes through the same native tap and context
+  // menu handlers as the original. Do not bind a second click handler.
+  void Native(TrayPart part, PCWSTR name, IInspectable const &model) {
+    auto button = Button(part, name);
+    button.ItemTemplate(original_.ItemTemplate());
+    button.Items().Append(model);
+    if (part == TrayPart::Battery || sound::FittedGlyphSize(scale_) == 16.)
+      return;
+    // Scale the entire native multilayer glyph together. Custom Ethernet
+    // and animated volume are siblings outside this native template.
+    auto token = button.Loaded([](IInspectable const &sender, auto const &) {
+      try {
+        auto host = sender.as<X::FrameworkElement>();
+        auto glyph = tray::Find(host, [](auto const &e) {
+          return Class(e) == L"SystemTray.TextIconContent";
+        });
+        if (glyph && !stopping) {
+          M::ScaleTransform fit;
+          fit.ScaleX(FittedGlyphSize(host) / 16.);
+          fit.ScaleY(fit.ScaleX());
+          glyph.RenderTransformOrigin({.5f, .5f});
+          glyph.RenderTransform(fit);
+        }
+      } catch (...) {
+        Wh_Log(L"Tray glyph fit: %08X", winrt::to_hresult());
+      }
+    });
+    changes_.undo.push_back([button, token] { button.Loaded(token); });
+  }
+
+  void ShortcutTip(C::Button const &button, PCWSTR label, C::ToolTip const &sample) {
+    // Copy the taskbar's placement, never its live content or the IconView's
+    // narrower bounds. Let ToolTipService handle hover timing and dismissal.
+    C::ToolTip tip;
+    tip.Content(winrt::box_value(label));
+    if (sample) {
+      tip.Placement(sample.Placement());
+      tip.HorizontalOffset(sample.HorizontalOffset());
+      tip.VerticalOffset(sample.VerticalOffset());
+      if (auto style = sample.Style())
+        tip.Style(style);
+      tip.FontFamily(sample.FontFamily());
+      tip.FontSize(sample.FontSize());
+      tip.FontWeight(sample.FontWeight());
+      tip.Padding(sample.Padding());
+    } else if (vertical_) {
+      tip.Placement(P::PlacementMode::Left);
+      tip.HorizontalOffset(12);
+    } else {
+      tip.Placement(P::PlacementMode::Top);
+      tip.VerticalOffset(12);
+    }
+    // Anchor to the button instead of the pointer. The native icon's tooltip
+    // is inset by 3 DIP from the outer edge of the full-height hit target.
+    auto token = button.SizeChanged([tip](auto const &, X::SizeChangedEventArgs const &args) {
+      try {
+        auto size = args.NewSize();
+        bool horizontal = tip.Placement() == P::PlacementMode::Top ||
+                          tip.Placement() == P::PlacementMode::Bottom;
+        const float inset = horizontal && size.Height > 6 ? 3.f : 0.f;
+        tip.PlacementRect(winrt::Windows::Foundation::Rect{
+            0, inset, size.Width, size.Height - 2 * inset});
+      } catch (...) {
+        Wh_Log(L"Tray tooltip bounds: %08X", winrt::to_hresult());
+      }
+    });
+    changes_.undo.push_back([button, token] { button.SizeChanged(token); });
+    C::ToolTipService::SetToolTip(button, tip);
+  }
+
+  void Shortcut(TrayPart part, PCWSTR name, PCWSTR label, X::FrameworkElement const &glyph,
+                C::ToolTip const &sample) {
+    auto host = Button(part, name);
+    host.ItemTemplate(nullptr);
+    host.ItemTemplateSelector(nullptr);
+    // Use a real focusable button for keyboard and UI Automation. Only the
+    // outer OmniButton draws the native hover and press visuals.
+    C::Button button;
+    button.Template(X::Markup::XamlReader::Load(
+        LR"(<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button"><Grid Background="Transparent"><ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid></ControlTemplate>)")
+                        .as<C::ControlTemplate>());
+    button.MinHeight(0);
+    button.MinWidth(0);
+    button.Padding({});
+    button.HorizontalAlignment(X::HorizontalAlignment::Stretch);
+    button.VerticalAlignment(X::VerticalAlignment::Stretch);
+    X::Automation::AutomationProperties::SetName(button, label);
+    ShortcutTip(button, label, sample);
+    glyph.IsHitTestVisible(false);
+    button.Content(glyph);
+    auto token = button.Click([part, weak = std::weak_ptr(strip_)](auto const &, auto const &) {
+      try {
+        if (auto strip = weak.lock(); strip && !strip->SuppressClick())
+          ActivateTrayPart(part);
+      } catch (...) {
+        Wh_Log(L"Tray shortcut activation: %08X", winrt::to_hresult());
+      }
+    });
+    changes_.undo.push_back([button, token] { button.Click(token); });
+    host.Items().Append(button);
+  }
+
+public:
+  void ReloadOrder() { strip_->Reload(); }
+  bool SuppressClick(X::FrameworkElement const &icon) const {
+    if (strip_->SuppressClick())
+      for (auto e = icon; e; e = Parent(e))
+        if (e == strip_->Grid())
+          return true;
+    return false;
+  }
+
+  bool Current() const {
+    return original_ && !*changed_ && original_.IsLoaded() && Parent(original_) == panel_ &&
+           original_.XamlRoot() && original_.XamlRoot().RasterizationScale() == scale_;
+  }
+
+  bool Attach(HWND taskbar, C::ItemsControl const &group) {
+    if (!group || !group.IsLoaded() || group.Visibility() != X::Visibility::Visible)
+      return false;
+    auto panel = Parent(group).try_as<C::StackPanel>();
+    if (!panel || panel.Name() != L"SystemTrayFrameGrid")
+      return false;
+    uint32_t index = 0;
+    if (!panel.Children().IndexOf(group, index))
+      return false;
+    TrayModels models;
+    if (!models.Read(group))
+      return false;
+    original_ = group;
+    scale_ = group.XamlRoot().RasterizationScale();
+    panel_ = panel;
+    vertical_ = panel.Orientation() == C::Orientation::Vertical;
+    if (auto stack = Named(panel, L"NotifyIconStack")) {
+      auto width = vertical_ ? stack.ActualHeight() : stack.ActualWidth();
+      if (width >= 20 && width <= 48)
+        slot_ = width;
+    }
+    // The shared group's StackPanel adds 4 DIP on either side. A one-item
+    // Grid stretches the hit target to the entire native hover background.
+    singleItem_ = X::Markup::XamlReader::Load(
+        LR"(<ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><Grid Background="Transparent"/></ItemsPanelTemplate>)")
+                      .as<C::ItemsPanelTemplate>();
+    auto bluetooth = SymbolGlyph(group, 0xe702, (std::min)(FittedGlyphSize(group), models.glyph));
+    // E702's left branch extends further than the right loops.
+    M::TranslateTransform center;
+    center.X(std::round(bluetooth.FontSize() * scale_ / 20.) / scale_);
+    bluetooth.RenderTransform(center);
+    Shortcut(TrayPart::Bluetooth, L"RefinedTrayBluetooth", L"Bluetooth", bluetooth, models.tooltip);
+    Native(TrayPart::Network, L"RefinedTrayNetwork", models.network);
+    Native(TrayPart::Sound, L"RefinedTraySound", models.volume);
+    if (models.battery)
+      Native(TrayPart::Battery, L"RefinedTrayBattery", models.battery);
+    Shortcut(TrayPart::Quick, L"RefinedTrayQuick",
+             sound::Text(L"Quick settings", L"Быстрые настройки", L"Configuración rápida",
+                         L"Schnelleinstellungen", L"Configurações rápidas", L"快速设置"),
+             Icon(L"quick-settings", models.glyph, 1.5), models.tooltip);
+    strip_->Attach(taskbar, vertical_);
+    panel.Children().InsertAt(index, strip_->Grid());
+    auto items = group.Items();
+    auto token = items.VectorChanged([taskbar, changed = changed_](auto const &, auto const &) {
+      if (!stopping && !*changed)
+        *changed = PostMessageW(taskbar, trayButtonsMessage, 0, 0) != FALSE;
+    });
+    changes_.undo.push_back([items, token] { items.VectorChanged(token); });
+    changes_.Save(group, X::UIElement::VisibilityProperty());
+    group.Visibility(X::Visibility::Collapsed);
+    return true;
+  }
+
+  ~SplitTray() {
+    changes_.Restore();
+    try {
+      uint32_t i = 0;
+      if (panel_ && panel_.Children().IndexOf(strip_->Grid(), i)) {
+        ReleaseSplitIcons(strip_->Grid());
+        panel_.Children().RemoveAt(i);
+      }
+    } catch (...) {
+      Wh_Log(L"Remove separate tray buttons: %08X", winrt::to_hresult());
+    }
+  }
+};
+
+// XAML objects must be released by the taskbar thread that created them.
+using SplitBars = std::map<HWND, std::unique_ptr<SplitTray>>;
+[[clang::no_destroy]] inline thread_local std::optional<SplitBars> splitBars;
+inline thread_local bool updatingButtons = false;
+
+inline void SyncButtons(HWND taskbar, bool enabled) noexcept {
+  if (stopping || updatingButtons || !taskbar)
+    return;
+  updatingButtons = true;
+  try {
+    if (splitBars) {
+      auto current = splitBars->find(taskbar);
+      if (current != splitBars->end()) {
+        if (!enabled || !current->second->Current())
+          splitBars->erase(current);
+        else
+          current->second->ReloadOrder();
+      }
+    }
+    if (enabled && (!splitBars || !splitBars->contains(taskbar))) {
+      auto root = Root(taskbar);
+      auto group = root ? Named(root.Content(), L"ControlCenterButton").try_as<C::ItemsControl>()
+                        : nullptr;
+      if (group) {
+        auto split = std::make_unique<SplitTray>();
+        if (split->Attach(taskbar, group)) {
+          if (!splitBars)
+            splitBars.emplace();
+          splitBars->emplace(taskbar, std::move(split));
+        }
+      }
+    }
+  } catch (...) {
+    Wh_Log(L"Separate tray buttons unavailable: %08X", winrt::to_hresult());
+  }
+  updatingButtons = false;
+}
+} // namespace native::tray
+
+namespace native::tray {
+inline bool InControlCenter(X::FrameworkElement const &element) {
+  return TrayPartOf(element) != TrayPart::None;
 }
 inline void AttachMiddleMute(std::shared_ptr<Record> const &record, X::FrameworkElement const &icon) {
   std::weak_ptr<Record> weak = record;
@@ -11987,7 +12780,6 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
       record->native = nullptr;
       record->parent = nullptr;
       record->attached = false;
-      record->displayed = -1;
       record->kind = 0;
       record->netState = 0;
     }
@@ -12082,8 +12874,9 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     parent.Children().Append(replacement);
     record->visual = replacement;
     record->animated = std::move(animated);
+    record->separateSpeaker = TrayPartOf(icon) == TrayPart::Sound;
   }
-  record->animated->Update(state.master, state.muted);
+  record->animated->Update(state.master, state.muted, true, record->separateSpeaker ? icon : nullptr);
   // Never hide the old image before its replacement is attached. No clipping
   // or layout changes: only glyph-leaf opacity, including transition copies.
   try {
@@ -12137,7 +12930,6 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
         parent.Children().RemoveAt(index);
       record->visual = nullptr;
     }
-    record->displayed = -1;
     throw;
   }
 }
@@ -12157,6 +12949,12 @@ inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l
     } catch (...) {
       Wh_Log(L"Native Sound fallback: %08X", winrt::to_hresult());
     }
+    return 0;
+  }
+  if (message == WM_DPICHANGED && splitBars && splitBars->contains(window))
+    PostMessageW(window, trayButtonsMessage, 0, 0);
+  if (trayButtonsMessage && message == trayButtonsMessage) {
+    SyncButtons(window, SettingsSnapshot().separateTrayButtons);
     return 0;
   }
   if (message == volumePulseMessage) {
@@ -12189,6 +12987,8 @@ inline LRESULT CALLBACK VolumeProc(HWND window, UINT message, WPARAM w, LPARAM l
     return 0;
   }
   if (message == WM_NCDESTROY) {
+    if (splitBars && !updatingButtons)
+      splitBars->erase(window);
     if (soundTap && soundTap->taskbar == window)
       CancelSoundTap();
     {
@@ -12230,6 +13030,7 @@ inline void RefreshSettings() {
     return;
   for (auto taskbar : Taskbars())
     Dispatch(taskbar, [taskbar] {
+      SyncButtons(taskbar, SettingsSnapshot().separateTrayButtons);
       std::vector<std::shared_ptr<Record>> local;
       {
         std::lock_guard lock(recordsMutex);
@@ -12266,6 +13067,9 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
       try {
         r->attempts = 0;
         Refresh(r);
+        if (!updatingButtons && SettingsSnapshot().separateTrayButtons &&
+            TrayPartOf(r->icon.get()) == TrayPart::Combined)
+          PostMessageW(r->taskbar, trayButtonsMessage, 0, 0);
         if ((r->watchedLeaves.empty() || r->leafWatchesFailed) &&
             (r->attached || InControlCenter(r->icon.get())))
           r->timer.Start();
@@ -12448,7 +13252,8 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
   auto &args = *static_cast<X::Input::TappedRoutedEventArgs *>(argsSlot);
   CancelSoundTap();
   auto settings = SettingsSnapshot();
-  if (!stopping && (settings.quickSoundAccess || settings.trayMiddleClickMute))
+  if (!stopping && (settings.quickSoundAccess || settings.trayMiddleClickMute ||
+                    settings.separateTrayButtons))
     try {
       // Intercept the shell's own handler, before it activates Quick Settings.
       // A later UIElement.Tapped subscription cannot cancel an action already
@@ -12457,6 +13262,21 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
       if (Readable(address, sizeof(void *)) && *address) {
         X::FrameworkElement icon{nullptr};
         (*address)->QueryInterface(winrt::guid_of<X::FrameworkElement>(), winrt::put_abi(icon));
+        if (icon && settings.separateTrayButtons) {
+          if (splitBars && args.PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Mouse)
+            for (auto const &[window, bar] : *splitBars)
+              if (bar->SuppressClick(icon)) {
+                args.Handled(true);
+                args = nullptr;
+                return;
+              }
+          auto part = TrayPartOf(icon);
+          if ((part == TrayPart::Network || part == TrayPart::Battery) && ActivateTrayPart(part)) {
+            args.Handled(true);
+            args = nullptr;
+            return;
+          }
+        }
         if (icon && InControlCenter(icon) &&
             Find(icon, [](auto const &child) { return VolumeLeaf(child); })) {
           bool mouse =
@@ -12571,6 +13391,7 @@ inline void AttachExisting() {
       EnsurePulse(taskbar);
       if (auto root = Root(taskbar))
         Walk(root.Content(), taskbar);
+      SyncButtons(taskbar, SettingsSnapshot().separateTrayButtons);
     });
   size_t attached = 0;
   {
@@ -12581,10 +13402,64 @@ inline void AttachExisting() {
   }
   Wh_Log(L"Sound panel: attached %zu volume icons", attached);
 }
+inline void ReleaseRecord(std::shared_ptr<Record> const &record) {
+  try {
+    if (record->timer) {
+      record->timer.Stop();
+      record->timer.Tick(record->tick);
+      record->timer = nullptr;
+    }
+    if (auto icon = record->icon.get()) {
+      if (record->layout.value) {
+        icon.LayoutUpdated(record->layout);
+        record->layout = {};
+      }
+      if (record->loaded.value) {
+        icon.Loaded(record->loaded);
+        record->loaded = {};
+      }
+      if (record->middleGesture) {
+        icon.RemoveHandler(X::UIElement::PointerPressedEvent(), record->middleGesture);
+        icon.RemoveHandler(X::UIElement::PointerReleasedEvent(), record->middleGesture);
+      }
+    }
+    record->middleGesture = nullptr;
+    for (auto &[identity, watch] : record->watchedLeaves)
+      for (auto &revoke : watch.revoke)
+        revoke();
+    record->watchedLeaves.clear();
+    RestoreGlyphs(record);
+    RemoveVisual(record);
+    record->animated.reset();
+    std::lock_guard lock(recordsMutex);
+    auto it = std::find(Records().begin(), Records().end(), record);
+    if (it != Records().end())
+      Records().erase(it);
+  } catch (...) {
+    Wh_Log(L"Tray record cleanup on UI thread %u: %08X",
+           GetCurrentThreadId(), winrt::to_hresult());
+  }
+}
+inline void ReleaseSplitIcons(X::FrameworkElement const &button) {
+  std::vector<std::shared_ptr<Record>> local;
+  {
+    std::lock_guard lock(recordsMutex);
+    for (auto const &record : Records())
+      if (record->thread == GetCurrentThreadId())
+        local.push_back(record);
+  }
+  for (auto const &record : local)
+    for (auto e = record->icon.get(); e; e = Parent(e))
+      if (e == button) {
+        ReleaseRecord(record);
+        break;
+      }
+}
 // All XAML cleanup and the final Record destruction stay on the owner thread.
 // Leave a record in the no_destroy vector if cleanup fails partway through.
 inline void CleanupThreadRecords() {
   CancelSoundTap();
+  splitBars.reset();
   std::vector<std::shared_ptr<Record>> local;
   std::vector<MenuEntry> menus;
   {
@@ -12620,42 +13495,7 @@ inline void CleanupThreadRecords() {
       Wh_Log(L"Tray menu cleanup on UI thread %u: %08X", entry.thread, winrt::to_hresult());
     }
   for (auto const &record : local)
-    try {
-      if (record->timer) {
-        record->timer.Stop();
-        record->timer.Tick(record->tick);
-        record->timer = nullptr;
-      }
-      if (auto icon = record->icon.get()) {
-        if (record->layout.value) {
-          icon.LayoutUpdated(record->layout);
-          record->layout = {};
-        }
-        if (record->loaded.value) {
-          icon.Loaded(record->loaded);
-          record->loaded = {};
-        }
-        if (record->middleGesture) {
-          icon.RemoveHandler(X::UIElement::PointerPressedEvent(), record->middleGesture);
-          icon.RemoveHandler(X::UIElement::PointerReleasedEvent(), record->middleGesture);
-        }
-      }
-      record->middleGesture = nullptr;
-      for (auto &[identity, watch] : record->watchedLeaves)
-        for (auto &revoke : watch.revoke)
-          revoke();
-      record->watchedLeaves.clear();
-      RestoreGlyphs(record);
-      RemoveVisual(record);
-      record->animated.reset();
-      std::lock_guard lock(recordsMutex);
-      auto it = std::find(Records().begin(), Records().end(), record);
-      if (it != Records().end())
-        Records().erase(it);
-    } catch (...) {
-      Wh_Log(L"Tray record cleanup on UI thread %u: %08X",
-             GetCurrentThreadId(), winrt::to_hresult());
-    }
+    ReleaseRecord(record);
 }
 inline void Shutdown() {
   stopping = true;
