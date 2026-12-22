@@ -1065,8 +1065,9 @@ inline void StopBridge() {
       Wh_Log(L"Control Center UI thread %u has exited; retaining its XAML state", thread);
       continue;
     }
-    HWND handle = state->pulseWindow && IsWindow(state->pulseWindow) ? state->pulseWindow
-                                                                     : ThreadWindow(thread);
+    // pulseWindow is owned and replaced by the UI thread, including during
+    // WM_NCDESTROY. Resolve a live dispatch window without reading its state.
+    HWND handle = ThreadWindow(thread);
     if (handle && GetWindowThreadProcessId(handle, nullptr) == thread && Dispatch(handle, stop))
       continue;
     // A dispatcher shutting down can complete without invoking the delegate.

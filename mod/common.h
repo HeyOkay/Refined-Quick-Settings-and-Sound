@@ -47,15 +47,15 @@ struct ModSettings {
   std::vector<std::wstring> hidden;
   sound::SoundOptions sound;
   bool brightnessEnabled = true;
-  bool hideMediaWidget = false;
-  bool pillQuickTiles = false, pillSoundPickers = false;
-  int quickActionRows = 2;
+  bool hideMediaWidget = true;
+  bool pillQuickTiles = true, pillSoundPickers = true;
+  int quickActionRows = 3;
   sound::QuickShortcutSlots quickShortcuts{};
-  bool quickSoundAccess = true, trayMiddleClickMute = false;
-  bool separateTrayButtons = false;
+  bool quickSoundAccess = true, trayMiddleClickMute = true;
+  bool separateTrayButtons = true;
   int volumeWheelStep = 2;
   bool altQuickMixer = true, altSoundMixer = true, altTrayVolume = true,
-       altTrayEthernet = true, altQuickVolume = true, altSoundVolume = true,
+       altTrayEthernet = false, altQuickVolume = true, altSoundVolume = true,
        altAppUnmute = true, altSoundGear = true;
   bool operator==(ModSettings const &) const = default;
 };

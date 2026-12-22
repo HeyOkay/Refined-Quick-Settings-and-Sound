@@ -10,6 +10,7 @@ struct TrayPanel {
 };
 inline TrayPanel CurrentPanel(HWND taskbar);
 inline bool SoundShortcutAvailable();
+inline void CancelPendingQuick();
 
 // OmniButton resets to Normal when a flyout closes, even if the pointer
 // hasn't moved. Only restore hover when the taskbar actually owns the hit.
@@ -288,6 +289,8 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
 
   void Start(int slot, double axis, uint32_t pointer) {
     auto part = cells_[slot].part;
+    // A newer press wins even if the old window hides before button-up.
+    CancelPendingQuick();
     // XAML can turn the second tap into DoubleTapped. Use the paired mouse
     // events for Sound, and sample the real window before it loses focus.
     bool sound = part == TrayPart::Sound && SettingsSnapshot().quickSoundAccess &&
@@ -447,6 +450,7 @@ public:
   bool SuppressClick() const {
     return drag_.active || press_.directSound || press_.dismissed || GetTickCount64() < suppressUntil_;
   }
+  bool ReopeningQuick() const { return press_.reopening && !press_.directSound; }
   C::Grid Grid() const { return grid_; }
 
   void Add(TrayPart part, C::ItemsControl const &button) {

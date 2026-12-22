@@ -5,7 +5,8 @@
 #include <iphlpapi.h>
 #include <optional>
 namespace native::tray {
-inline std::atomic<bool> stopping{false}, moduleHooked{false};
+inline std::atomic<bool> moduleHooked{false};
+inline std::mutex menuInstallMutex, trayInstallMutex;
 
 // Globals that own threads, COM objects or XAML references are never destroyed
 // by the C++ runtime: Shutdown releases them explicitly, and destructors run at
@@ -217,12 +218,10 @@ struct Record {
   unsigned redrawn = 0;
   std::vector<std::function<void()>> glyphRevoke;
   bool separateSpeaker = false;
-  int hiddenCount = -1;
   unsigned attempts = 0;
   bool attached = false, refreshing = false, glyphScanPending = true, leafWatchesFailed = false;
   std::map<void *, LeafWatch> watchedLeaves;
-  int kind = 0, netState = 0;
-  bool networkSeen = false; // kind: 1 volume, 2 wired network
+  int kind = 0, netState = 0; // kind: 1 volume, 2 network
 };
 [[clang::no_destroy]] inline std::optional<std::vector<std::shared_ptr<Record>>> recordStorage;
 // Accessed under recordsMutex. Only live records survive shutdown when their
@@ -640,6 +639,9 @@ inline void HookTrayMenus() {
     // Slots from the stable Windows.UI.Xaml WinRT ABI (including IInspectable).
     auto table = *reinterpret_cast<void ***>(winrt::get_abi(base));
     auto table5 = *reinterpret_cast<void ***>(winrt::get_abi(withOptions));
+    std::lock_guard installLock(menuInstallMutex);
+    if (stopping)
+      return;
     bool basic = WindhawkUtils::SetFunctionHook(reinterpret_cast<ShowFlyout>(table[14]),
                                                ShowTrayFlyout, &originalShowFlyout);
     bool options = WindhawkUtils::SetFunctionHook(
@@ -653,17 +655,6 @@ inline void HookTrayMenus() {
     trayMenuHookStarted = false;
     Wh_Log(L"TrayMenuHookError %08X", winrt::to_hresult());
   }
-}
-inline void CopySlot(X::FrameworkElement const &to, X::FrameworkElement const &from) {
-  to.HorizontalAlignment(from.HorizontalAlignment());
-  to.VerticalAlignment(from.VerticalAlignment());
-  to.Margin(from.Margin());
-  C::Grid::SetColumn(to, C::Grid::GetColumn(from));
-  C::Grid::SetRow(to, C::Grid::GetRow(from));
-  C::Grid::SetColumnSpan(to, C::Grid::GetColumnSpan(from));
-  C::Grid::SetRowSpan(to, C::Grid::GetRowSpan(from));
-  C::Canvas::SetZIndex(to, C::Canvas::GetZIndex(from));
-  to.IsHitTestVisible(false);
 }
 inline void RestoreGlyphs(std::shared_ptr<Record> const &record) {
   for (auto &revoke : record->glyphRevoke)
@@ -683,7 +674,7 @@ inline void RemoveVisual(std::shared_ptr<Record> const &record) {
   }
   record->visual = nullptr;
 }
-// Opacity only, journaled, kept at 0 against template/transition writes (as volume).
+// Restore native opacity on detach and suppress template writes while our glyph is visible.
 inline void HideLeaves(std::shared_ptr<Record> const &record,
                        std::vector<X::FrameworkElement> const &leaves) {
   for (auto const &node : leaves) {
@@ -713,7 +704,7 @@ inline void HideLeaves(std::shared_ptr<Record> const &record,
         record->glyphRevoke.push_back(
             [node, property, token] { node.UnregisterPropertyChangedCallback(property, token); });
       } catch (...) {
-        Wh_Log(L"Network glyph opacity watch unavailable; timer retained: %08X",
+        Wh_Log(L"Native glyph opacity watch unavailable; timer retained: %08X",
                winrt::to_hresult());
       }
   }
@@ -890,8 +881,6 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     record->parent = winrt::make_weak(parent.as<C::Panel>());
     record->attached = true;
     record->kind = kind;
-    if (kind == 2)
-      record->networkSeen = true;
     // Audio/network pulses and Text/Glyph callbacks drive updates. Poll only
     // while a template has no observable glyph leaves yet.
     if (record->timer)
@@ -909,13 +898,8 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
   if (!native || !parent)
     return;
   if (!state.masterAvailable) {
-    if (record->visual) {
-      uint32_t index;
-      if (parent.Children().IndexOf(record->visual, index))
-        parent.Children().RemoveAt(index);
-    }
     RestoreGlyphs(record);
-    record->visual = nullptr;
+    RemoveVisual(record);
     record->animated.reset();
     return;
   }
@@ -934,60 +918,22 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     record->animated = std::move(animated);
     record->separateSpeaker = part == TrayPart::Sound;
   }
-  record->animated->Update(state.master, state.muted, true, record->separateSpeaker ? icon : nullptr);
+  record->animated->Update(state.master, state.muted, record->separateSpeaker ? icon : nullptr);
   // Never hide the old image before its replacement is attached. No clipping
   // or layout changes: only glyph-leaf opacity, including transition copies.
   try {
-    int hidden = 0;
     std::vector<X::FrameworkElement> leaves;
     Find(icon, [&](auto const &node) {
       if (VolumeLeaf(node))
         leaves.push_back(node);
       return false;
     });
-    for (auto const &node : leaves) {
-      auto property = X::UIElement::OpacityProperty();
-      auto key = std::make_pair(winrt::get_abi(node), winrt::get_abi(property));
-      bool fresh = !record->glyphJournal.saved.contains(key);
-      record->glyphJournal.Save(node, property);
-      node.Opacity(0);
-      hidden++;
-      if (fresh)
-        try {
-          auto guard = std::make_shared<bool>(false);
-          auto weak = winrt::make_weak(node);
-          auto token =
-              node.RegisterPropertyChangedCallback(property, [weak, guard](auto &&, auto &&) {
-                if (stopping || *guard)
-                  return;
-                if (auto glyph = weak.get(); glyph && glyph.Opacity() != 0) {
-                  *guard = true;
-                  try {
-                    glyph.Opacity(0);
-                  } catch (...) {
-                  }
-                  *guard = false;
-                }
-              });
-          record->glyphRevoke.push_back(
-              [node, property, token] { node.UnregisterPropertyChangedCallback(property, token); });
-        } catch (...) {
-          Wh_Log(L"Native glyph opacity watch unavailable; timer retained: %08X",
-                 winrt::to_hresult());
-        }
-    }
-    if (hidden != record->hiddenCount) {
-      record->hiddenCount = hidden;
-    }
+    HideLeaves(record, leaves);
   } catch (...) {
     Wh_Log(L"TrayLastError %08X", winrt::to_hresult());
     RestoreGlyphs(record);
-    if (record->visual) {
-      uint32_t index;
-      if (parent.Children().IndexOf(record->visual, index))
-        parent.Children().RemoveAt(index);
-      record->visual = nullptr;
-    }
+    RemoveVisual(record);
+    record->animated.reset();
     throw;
   }
 }
@@ -1522,14 +1468,15 @@ inline Load originalLoad = nullptr;
 inline HMODULE WINAPI Loaded(LPCWSTR path, HANDLE file, DWORD flags) {
   auto module = originalLoad(path, file, flags);
   if (module && !stopping && module == GetModuleHandleW(L"SystemTray.dll") &&
-      !moduleHooked.exchange(true))
-    if (HookTray(module))
+      !moduleHooked.exchange(true)) {
+    std::lock_guard installLock(trayInstallMutex);
+    if (!stopping && HookTray(module))
       Wh_ApplyHookOperations();
+  }
   return module;
 }
 inline bool Initialize(HINSTANCE instance) {
   moduleInstance = instance;
-  stopping = false;
   audio.emplace();
   powerWake.emplace([] {
     ++redrawGeneration;

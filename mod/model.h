@@ -124,9 +124,6 @@ inline PCWSTR VolumeState(float value, bool muted) {
   constexpr PCWSTR names[] = {L"Mute", L"Volume_00", L"Volume_01", L"Volume_33", L"Volume_66"};
   return names[VolumeIcon(value, muted) + 1];
 }
-inline std::wstring VolumeRestMarker(std::wstring const &state) {
-  return state == L"Mute" ? L"Volume_01ToMute_End" : L"MuteTo" + state + L"_End";
-}
 struct SavedVolume {
   float last = .5f;
   void Observe(float value, bool) {
@@ -143,9 +140,8 @@ struct Device {
   bool current = false;
 };
 struct Snapshot {
-  uint64_t masterNoticeAt = 0, masterRevision = 0;
   std::vector<Device> output, input;
-  std::wstring outputId, inputId, error;
+  std::wstring outputId, inputId;
   float master = 0;
   bool muted = false, masterAvailable = false;
   float inputVolume = 0;
@@ -174,7 +170,7 @@ public:
 };
 enum class SystemVolumeRight { SoundSettings, Percentage, DeviceSettings };
 struct SoundOptions {
-  bool microphoneAuto = false, microphoneDeviceSettings = false, spatialSound = true;
+  bool microphoneAuto = true, microphoneDeviceSettings = false, spatialSound = true;
   SystemVolumeRight systemVolumeRight = SystemVolumeRight::SoundSettings;
   bool SettingsInHeader() const { return systemVolumeRight != SystemVolumeRight::SoundSettings; }
   bool operator==(SoundOptions const &) const = default;
@@ -182,7 +178,7 @@ struct SoundOptions {
 inline SoundOptions ParseSoundOptions(std::wstring_view microphone, std::wstring_view microphoneRight,
                                       std::wstring_view systemRight, std::wstring_view spatial) {
   SoundOptions options;
-  options.microphoneAuto = microphone == L"auto";
+  options.microphoneAuto = microphone.empty() || microphone == L"auto";
   options.microphoneDeviceSettings = microphoneRight == L"deviceSettings";
   options.spatialSound = spatial != L"disabled";
   if (systemRight == L"percentage")

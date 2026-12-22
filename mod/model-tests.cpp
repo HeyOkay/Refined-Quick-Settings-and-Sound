@@ -76,7 +76,11 @@ int main() {
   try {
     {
       using namespace native::tray;
+      if (EncodeOrder(defaultOrder) != 31245 || DecodeOrder(0) != defaultOrder ||
+          EncodeOrder(DecodeOrder(12345)) != 12345)
+        return 30;
       auto order = defaultOrder;
+      std::sort(order.begin(), order.end());
       int tested = 0;
       do {
         if (DecodeOrder(EncodeOrder(order)) != order)
@@ -93,7 +97,7 @@ int main() {
       } while (std::next_permutation(order.begin(), order.end()));
       if (tested != 3000 || DecodeOrder(12245) != defaultOrder || DecodeOrder(-1) != defaultOrder ||
           DecodeOrder(123456) != defaultOrder ||
-          EncodeOrder(MoveButton(defaultOrder, TrayPart::Quick, TrayPart::Network)) != 15234)
+          EncodeOrder(MoveButton(defaultOrder, TrayPart::Quick, TrayPart::Network)) != 31524)
         return 33;
       ButtonDrag drag{1, 1, 48};
       drag.Move(51.9, 1);
@@ -245,6 +249,14 @@ int main() {
           return 83;
       }
       std::puts("PASS: a new click during Sound or QS exit survives the previous hide");
+      click.Begin(TrayPart::Quick, PanelPage::Quick, false, PanelPage::Quick);
+      if (ActionFor(TrayPart::Quick, PanelPage::Quick, click.reopening) != PanelAction::WaitForQuickHide ||
+          ActionFor(TrayPart::Quick, PanelPage::Closed, click.reopening) != PanelAction::Open ||
+          ActionFor(TrayPart::Quick, PanelPage::Quick) != PanelAction::Dismiss ||
+          ActionFor(TrayPart::Quick, PanelPage::Sound) != PanelAction::SwitchToQuick ||
+          ActionFor(TrayPart::Bluetooth, PanelPage::Quick, true) != PanelAction::Open)
+        return 106;
+      std::puts("PASS: a third QS click waits only while the previous root is closing");
       SoundLaunch launch;
       launch.Sent(100);
       if (launch.Press(PanelPage::Quick, 220) != PanelPage::Sound ||
@@ -294,12 +306,13 @@ int main() {
     auto percentages = sound::ParseSoundOptions(L"auto", L"percentage", L"percentage", L"enabled");
     auto system = sound::ParseSoundOptions(L"disabled", L"other", L"soundSettings", L"enabled");
     sound::Snapshot input;
-    if (defaults.microphoneAuto || defaults.microphoneDeviceSettings || !defaults.spatialSound ||
+    if (!defaults.microphoneAuto || defaults.microphoneDeviceSettings || !defaults.spatialSound ||
         defaults.systemVolumeRight != Right::SoundSettings || defaults.SettingsInHeader() ||
         !customized.microphoneAuto || !customized.microphoneDeviceSettings || customized.spatialSound ||
         customized.systemVolumeRight != Right::DeviceSettings || !customized.SettingsInHeader() ||
         percentages.microphoneDeviceSettings || percentages.systemVolumeRight != Right::Percentage ||
-        !percentages.SettingsInHeader() || system.microphoneDeviceSettings || system.SettingsInHeader() ||
+        !percentages.SettingsInHeader() || system.microphoneAuto ||
+        system.microphoneDeviceSettings || system.SettingsInHeader() ||
         sound::ShowMicrophoneRow(customized, input)) {
       std::puts("FAIL: Volume rows must use the selected trailing controls and show one Sound settings button");
       return 13;
@@ -311,7 +324,7 @@ int main() {
     }
     input.inputVolumeAvailable = true;
     if (!sound::ShowMicrophoneRow(customized, input) ||
-        sound::ShowMicrophoneRow(defaults, input) ||
+        !sound::ShowMicrophoneRow(defaults, input) || sound::ShowMicrophoneRow(system, input) ||
         !sound::AudioDevicePropertiesUri(L"").empty() ||
         sound::AudioDevicePropertiesUri(input.inputId) !=
             L"ms-settings:sound-properties?endpointId={0.0.1.00000000}.{aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb}") {
@@ -340,9 +353,11 @@ int main() {
     }
     std::puts("PASS: A visible numeric volume can be reset from zero or a partial level");
     {
-      // Old values that Windhawk may still store cannot override grouped settings.
+      // Preserve explicit choices from 0.9.13 even when the new defaults differ.
       std::map<std::wstring, int> numbers{{L"taskbar.openSoundFromVolumeIcon", 1},
                                          {L"taskbar.middleClickMute", 0},
+                                         {L"taskbar.separateButtons", 0},
+                                         {L"quickSettings.hideMediaWidget", 0},
                                          {L"sound.volumeWheelStep", 2},
                                          {L"quickSoundAccess", 0},
                                          {L"volumeWheelStep", 7}};
@@ -364,7 +379,7 @@ int main() {
           settings.pillSoundPickers || settings.sound.microphoneAuto || !settings.sound.spatialSound ||
           settings.sound.systemVolumeRight != Right::SoundSettings ||
           settings.quickShortcuts != sound::QuickShortcutSlots{} || !settings.hidden.empty()) {
-        std::puts("FAIL: Old values overrode the grouped defaults");
+        std::puts("FAIL: Explicit settings were overridden by new defaults or legacy keys");
         return 16;
       }
       numbers[L"taskbar.openSoundFromVolumeIcon"] = 0;
@@ -581,16 +596,19 @@ int main() {
         {L"alternativeIcons.gear.sound", &native::ModSettings::altSoundGear},
     };
     native::ModSettings icons;
-    native::ReadAlternativeIcons(icons, [](PCWSTR) { return 1; });
+    auto iconDefault = [](std::wstring_view key) {
+      return key != L"alternativeIcons.ethernet.taskbar";
+    };
+    native::ReadAlternativeIcons(icons, iconDefault);
     if (icons != native::ModSettings{}) {
-      std::puts("FAIL: Alternative icons are disabled with Windhawk's default integer values");
+      std::puts("FAIL: Only Ethernet should use the Windows icon by default");
       return 8;
     }
     for (auto const &[key, member] : iconSwitches) {
       native::ModSettings expected;
-      expected.*member = false;
-      native::ReadAlternativeIcons(icons, [key](PCWSTR name) {
-        return std::wstring_view(name) == key ? 0 : 1;
+      expected.*member = !(expected.*member);
+      native::ReadAlternativeIcons(icons, [key, iconDefault](PCWSTR name) {
+        return iconDefault(name) != (std::wstring_view(name) == key);
       });
       if (icons != expected) {
         std::puts("FAIL: An alternative icon switch did not control its own location");
@@ -598,6 +616,18 @@ int main() {
       }
     }
     std::puts("PASS: Integer icon switches preserve defaults and toggle locations independently");
+    auto initial = native::ReadPanelSettings([](std::wstring_view key) {
+      if (key == L"sound.volumeWheelStep")
+        return 2;
+      return key == L"alternativeIcons.ethernet.taskbar" ? 0 : 1;
+    }, [](PCWSTR) { return std::wstring{}; });
+    if (initial != native::ModSettings{} || !initial.separateTrayButtons || !initial.trayMiddleClickMute ||
+        !initial.hideMediaWidget || initial.quickActionRows != 3 || !initial.pillQuickTiles ||
+        !initial.pillSoundPickers || !initial.sound.microphoneAuto || initial.altTrayEthernet) {
+      std::puts("FAIL: First-run panel, tray and icon defaults disagree");
+      return 89;
+    }
+    std::puts("PASS: First-run panel, tray and icon defaults agree");
     if (sound::VolumeIcon(.5f, true) != -1 || sound::VolumeIcon(0.f, false) != 0 ||
         sound::VolumeIcon(.1f, false) != 1 || sound::VolumeIcon(.5f, false) != 2 ||
         sound::VolumeIcon(1.f, false) != 3) {
@@ -605,16 +635,16 @@ int main() {
       return 9;
     }
     std::puts("PASS: Speaker glyph states distinguish zero volume from mute");
-    auto rest = [](float level, bool muted = false) {
-      return sound::VolumeRestMarker(sound::VolumeState(level, muted));
+    auto state = [](float value, bool muted = false) {
+      return std::wstring_view(sound::VolumeState(value, muted));
     };
-    if (rest(.46f) != L"MuteToVolume_33_End" || rest(.46f, true) != L"Volume_01ToMute_End" ||
-        rest(0) != L"MuteToVolume_00_End" || rest(.33f) != L"MuteToVolume_01_End" ||
-        rest(.66f) != L"MuteToVolume_33_End" || rest(.67f) != L"MuteToVolume_66_End") {
-      std::puts("FAIL: Incorrect QA_Volume frame when Quick Settings reopens");
+    if (state(.46f) != L"Volume_33" || state(.46f, true) != L"Mute" ||
+        state(0) != L"Volume_00" || state(.33f) != L"Volume_01" ||
+        state(.66f) != L"Volume_33" || state(.67f) != L"Volume_66") {
+      std::puts("FAIL: Incorrect shared speaker state");
       return 9;
     }
-    std::puts("PASS: Quick Settings seeks the matching speaker frame on reopening");
+    std::puts("PASS: QS, Sound and tray share speaker states, including 46 percent and mute");
     winrt::init_apartment();
     for (auto kind : {F::PropertyType::Int32, F::PropertyType::UInt32, F::PropertyType::Single,
                       F::PropertyType::Double}) {

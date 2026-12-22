@@ -39,27 +39,6 @@ inline winrt::Windows::Foundation::IActivationFactory NativeAnimatedFactory() {
     return NativeFactory(L"Microsoft.UI.Xaml.Controls.AnimatedIcon", module);
   }
 }
-inline U::AnimatedVisualPlayer NativeGlyphPlayer(U::IAnimatedVisualSource2 const &source) {
-  winrt::Windows::Foundation::IActivationFactory factory{nullptr};
-  try {
-    factory = winrt::get_activation_factory<U::AnimatedVisualPlayer>();
-  } catch (...) {
-    auto mux = GetModuleHandleW(L"Microsoft.UI.Xaml.dll");
-    if (!mux)
-      throw;
-    factory = NativeFactory(L"Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer", mux);
-  }
-  IInspectable inner{nullptr};
-  auto player = factory.as<U::IAnimatedVisualPlayerFactory>().CreateInstance(nullptr, inner);
-  player.AutoPlay(false);
-  player.Source(source.as<U::IAnimatedVisualSource>());
-  player.Width(16);
-  player.Height(16);
-  player.IsHitTestVisible(false);
-  player.HorizontalAlignment(X::HorizontalAlignment::Center);
-  player.VerticalAlignment(X::VerticalAlignment::Center);
-  return player;
-}
 // The same 16 DIP QA_Volume is used in the panels and the separate tray
 // button. Use the owner's DPI even before the icon enters the visual tree.
 // Translate only the drawing, leaving layout and the hit target unchanged.
@@ -95,45 +74,6 @@ inline void CenterSpeaker(X::FrameworkElement const &visual, X::FrameworkElement
   animation.Children().Append(move);
   animation.Begin();
 }
-
-// QS recycles the mute button and can reset the visual to frame zero while
-// AnimatedIcon.State still reports the right volume. Seek the asset directly
-// on presentation and play its named transitions for actual volume changes.
-class QuickSpeaker {
-  U::IAnimatedVisualSource2 source_ = NativeVolumeSource();
-  U::AnimatedVisualPlayer player_ = NativeGlyphPlayer(source_);
-  X::ElementTheme theme_ = X::ElementTheme::Default;
-  std::wstring state_;
-
-public:
-  U::AnimatedVisualPlayer const &Visual() const { return player_; }
-  void Update(float value, bool muted, X::FrameworkElement const &owner, bool presenting) {
-    auto next = sound::VolumeState(value, muted);
-    auto theme = owner.ActualTheme();
-    if (theme != theme_ || state_.empty()) {
-      source_.SetColorProperty(L"Foreground", theme == X::ElementTheme::Light
-                                                  ? winrt::Windows::UI::Color{0xE4, 0, 0, 0}
-                                                  : winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF});
-      theme_ = theme;
-    }
-    if (!presenting && state_ == next)
-      return;
-    CenterSpeaker(player_, owner, next);
-    auto markers = source_.Markers();
-    bool animate = !presenting && !state_.empty() && player_.IsLoaded() &&
-                   winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
-    if (animate) {
-      auto path = state_ + L"To" + next;
-      if (markers.HasKey(path + L"_Start") && markers.HasKey(path + L"_End")) {
-        player_.PlayAsync(markers.Lookup(path + L"_Start"), markers.Lookup(path + L"_End"), false);
-        state_ = next;
-        return;
-      }
-    }
-    player_.SetProgress(markers.Lookup(sound::VolumeRestMarker(next)));
-    state_ = next;
-  }
-};
 
 // AnimatedIcon queues a state change that arrives during a transition and
 // plays it after the current one, so quick presses of a volume button played
@@ -207,14 +147,12 @@ class AnimatedVolume {
       }
     }
     Unwatch();
-    auto old = icon_;
     icon_ = next;
     Watch();
     // The previous icon stays until the new one is loaded, so no frame is empty.
-    auto weakOld = winrt::make_weak(old);
     auto weakHost = winrt::make_weak(host_);
     loading_ = next;
-    loadedToken_ = next.Loaded([this, weakOld, weakHost](IInspectable const &sender, auto &&) {
+    loadedToken_ = next.Loaded([this, weakHost](IInspectable const &sender, auto &&) {
       try {
         auto icon = sender.as<U::AnimatedIcon>();
         icon.Loaded(loadedToken_);
@@ -306,10 +244,10 @@ public:
   }
   // Always the isolating Grid (the icon inside it is replaced).
   X::FrameworkElement Isolated() { return host_; }
-  void Update(float value, bool muted, bool available = true,
-              X::FrameworkElement const &centerIn = nullptr) {
-    std::wstring state = available ? sound::VolumeState(value, muted) : L"Disabled";
-    if (state_ == state)
+  void Update(float value, bool muted, X::FrameworkElement const &centerIn = nullptr,
+              bool presenting = false) {
+    std::wstring state = sound::VolumeState(value, muted);
+    if (!presenting && state_ == state)
       return;
     if (centerIn) {
       try {
@@ -320,6 +258,14 @@ public:
     }
     auto previous = state_;
     state_ = state;
+    // The QS toggle can keep its state while the recycled visual returns
+    // to the first (muted) frame. Restore the current pose without replaying
+    // a transition from the previous opening. Keep the button and host intact.
+    if (presenting && !previous.empty() && host_.IsLoaded()) {
+      if (!loading_)
+        Redraw();
+      return;
+    }
     auto now = GetTickCount64();
     bool playing = !previous.empty() && now - changedAt_ < transitionMs;
     changedAt_ = now;

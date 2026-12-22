@@ -1,12 +1,12 @@
 // ==WindhawkMod==
 // @id refined-quick-settings-and-sound
-// @name Refined Quick Settings and Sound
-// @description More options for Quick Settings and direct access to sound settings
-// @description:ru-RU Дополнительные параметры панели «Быстрые настройки» и открытие раздела «Звук» одним нажатием
-// @description:es-ES Más opciones para la configuración rápida y acceso directo a los ajustes de sonido
-// @description:de-DE Mehr Optionen für die Schnelleinstellungen und direkter Zugriff auf die Soundeinstellungen
-// @description:pt-BR Mais opções para as configurações rápidas e acesso direto aos ajustes de som
-// @description:zh-CN 快速设置面板的更多选项，快速打开声音设置
+// @name Refined Quick Settings, Sound & Separate Tray Icons
+// @description Customize Quick Settings and the volume mixer. Open Sound, Bluetooth and networks from separate, reorderable tray icons.
+// @description:ru-RU Открывайте «Звук», Bluetooth и список сетей отдельными кнопками в трее. Меняйте их порядок, вид быстрых настроек и микшера громкости.
+// @description:es-ES Personaliza la configuración rápida y el mezclador de volumen. Abre Sonido, Bluetooth y las redes desde iconos independientes que puedes reordenar.
+// @description:de-DE Passe Schnelleinstellungen und Lautstärkemixer an. Öffne Sound, Bluetooth und Netzwerke über separate, frei anordenbare Symbole im Infobereich.
+// @description:pt-BR Personalize as configurações rápidas e o mixer de volume. Abra Som, Bluetooth e redes pelos ícones separados que você pode reorganizar na bandeja do sistema.
+// @description:zh-CN 自定义快速设置和音量混合器。通过独立的系统托盘图标打开声音、蓝牙和网络列表，拖动图标即可调整顺序。
 // @version 1.0.0
 // @author HeyOkay
 // @github https://github.com/HeyOkay
@@ -24,18 +24,17 @@
 // Upstream: https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound
 // ==WindhawkModReadme==
 /*
-# Refined Quick Settings and Sound
+# Refined Quick Settings, Sound & Separate Tray Icons
 
-![Quick Settings and Sound preview](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-lossless.webp)
+![Reordering the separate tray icons](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-tray.webp)
 
-This "vanilla+" Windhawk mod reworks the Windows 11 "Quick Settings" and
-"Volume mixer" panels and makes them fit for daily use. It follows the
-Windows 11 design language with thin sliders, even row spacing and a smooth
-frame transition to the Sound page.
+![Adjusting volume in Quick Settings and switching to Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-quick-settings.webp)
 
-Everything runs inside the shell's own panels (ShellHost). The system Acrylic,
-fonts, themes, lists, bindings and animations are kept, and the original layout
-is restored when the mod is unloaded.
+![Collapsing and expanding the volume mixer in Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-sound.webp)
+
+Choose how Quick Settings and the volume mixer look in Windows 11. Open Sound, Bluetooth devices or available networks with one click, then drag the tray icons into the order you want.
+
+The mod uses the native Windows panels and taskbar, keeps your theme and Acrylic effects, and restores the original layout when disabled.
 
 ## Features
 
@@ -46,10 +45,9 @@ is restored when the mod is unloaded.
 - The mod places Night light and Display settings beside the brightness slider. If the native slider cannot be moved, Windows keeps its original row. Night light uses the native quick action when available and opens Night light settings otherwise.
 - On devices with a battery, the battery button moves into the **Settings** row.
 - In HDR mode on an external monitor, the added brightness slider adjusts Windows SDR-content brightness (80–480 nits). It does not change HDR peak brightness. The native built-in-display slider remains preferred when available.
-
-- **Hide the media widget** removes the playback card above Quick Settings. Playback continues in the app. This option is off by default.
-- **Rows of tiles** sets 1–4 rows per page with Windows pagination. If the mod cannot recognize the tile grid layout, Windows uses its default row count.
-- **Tile shape** rounds the outer edges of Quick Settings tiles in **Pills** mode.
+- **Hide the media widget** is on by default. Turn it off to show the playback card above Quick Settings. Playback continues either way.
+- **Rows of tiles** lets you choose 1–4 rows per page. The default is three. Windows keeps its own row count on unsupported layouts.
+- **Tile shape** defaults to **Pills**, with rounded outer edges. Choose **Standard** for the Windows shape.
 
 **Sound**
 
@@ -57,24 +55,24 @@ is restored when the mod is unloaded.
 - Change the output and input devices and the spatial sound provider from
   dropdown lists.
 - Below them is a reworked Volume mixer for the apps. It starts collapsed the first time Sound opens in each ShellHost process and remembers its state on subsequent openings.
-- **Microphone volume** defaults to **Off**. **Auto** adds a volume slider above system volume when the selected microphone has an adjustable level. The button on the left mutes and unmutes the microphone without changing its level.
+- **Microphone volume** defaults to **Auto**. A slider appears above system volume when the selected microphone has an adjustable level. The button on the left mutes and unmutes the microphone without changing its level.
 - **Microphone settings shortcut** shows the volume percentage by default. **Device settings** replaces it with a button for the selected microphone's Windows settings.
 - **Sound settings shortcut** puts the Windows Sound settings button beside system volume by default. **None (Percentage)** shows the volume percentage. **Device settings** opens the selected output device's settings. Both modes move the Sound settings button to the header.
 - Turn off **Spatial sound** to hide the mode selector.
-- **Sound field shape** rounds the closed output, input and spatial sound selectors in **Pills** mode.
+- **Sound field shape** defaults to **Pills** for the closed output, input and spatial sound selectors. The menus keep their Windows shape.
 - Volume sliders show the new value when dragged or scrolled. The default wheel step is 2 percentage points.
 - Slider value tooltips use compact native controls with Windows themes and animations.
 - Press a volume number to set that slider to 100. The app icon mutes or restores the app.
-- **Hide from the volume mixer** takes app names or executable names, one per row. Hidden apps keep playing audio.
+- **Hide from the volume mixer** takes app names or executable names, one per row. The list is empty by default. Hidden apps keep playing audio.
 
 **Taskbar**
 
-- **Separate tray buttons** gives Bluetooth, network, volume, battery and Quick Settings their own click targets. Drag a button to reorder the group. Release to save, or press Esc to cancel. Bluetooth and network open the Windows device and network lists. The battery button opens power settings and only appears when Windows shows a battery. Turn the option off to restore the combined button.
+- **Separate tray buttons** is on by default. Click a button to open Sound, Bluetooth devices, available networks or Quick Settings. Click it again to close the panel. On devices with a battery, its button opens power settings. Drag to reorder the buttons, release to save or press Esc to cancel. Turn this option off to restore the combined Windows button.
 - **Quick access to Sound** opens Sound with a click on the taskbar volume icon.
-- **Middle-click to mute** toggles sound from the volume icon and preserves the volume level. Off by default.
+- **Middle-click to mute** is on by default. Middle-click the volume icon to mute or restore sound at the same level.
 - **More sound settings** in the volume icon menu opens the classic Sound Control Panel.
 - Device Manager is available in the network and battery icon menus.
-- **Alternative icons** includes the animated volume and wired network icons from the original mod. Each location has its own switch. Switching one off uses the Windows icon there.
+- **Alternative icons** lets you choose icons for each location. Ethernet uses its Windows icon by default. The other alternative icons are enabled.
 
 The interface is available in English, Russian, Spanish, German, Brazilian Portuguese and Simplified Chinese.
 
@@ -112,25 +110,25 @@ in this source file.
 
 ## Links
 
-- [Refined Quick Settings and Sound on GitHub](https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound)
+- [Refined Quick Settings, Sound & Separate Tray Icons on GitHub](https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound)
 */
 // ==/WindhawkModReadme==
 // ==WindhawkModSettings==
 /*
 - taskbar:
-  - separateButtons: false
+  - separateButtons: true
     $name: Separate tray buttons
     $name:ru-RU: Раздельные кнопки в трее
     $name:es-ES: Botones separados en la bandeja del sistema
     $name:de-DE: Separate Schaltflächen im Infobereich
     $name:pt-BR: Botões separados na bandeja do sistema
     $name:zh-CN: 分离系统托盘按钮
-    $description: "Bluetooth, network, sound, battery (when available) and Quick Settings"
-    $description:ru-RU: "Bluetooth, сеть, звук, батарея (при наличии) и быстрые настройки"
-    $description:es-ES: "Bluetooth, red, sonido, batería (si está disponible) y configuración rápida"
-    $description:de-DE: "Bluetooth, Netzwerk, Sound, Akku (falls vorhanden) und Schnelleinstellungen"
-    $description:pt-BR: "Bluetooth, rede, som, bateria (quando disponível) e configurações rápidas"
-    $description:zh-CN: "蓝牙、网络、声音、电池（如果有）和快速设置"
+    $description: "Sound, Bluetooth, network, battery (when available) and Quick Settings"
+    $description:ru-RU: "Звук, Bluetooth, сеть, батарея (при наличии) и быстрые настройки"
+    $description:es-ES: "Sonido, Bluetooth, red, batería (si está disponible) y configuración rápida"
+    $description:de-DE: "Sound, Bluetooth, Netzwerk, Akku (falls vorhanden) und Schnelleinstellungen"
+    $description:pt-BR: "Som, Bluetooth, rede, bateria (quando disponível) e configurações rápidas"
+    $description:zh-CN: "声音、蓝牙、网络、电池（如果有）和快速设置"
   - openSoundFromVolumeIcon: true
     $name: "Quick access to Sound"
     $name:ru-RU: "Быстрый доступ к настройкам звука"
@@ -144,7 +142,7 @@ in this source file.
     $description:de-DE: "Öffnet das Soundfenster über das Lautstärkesymbol in der Taskleiste"
     $description:pt-BR: "Abre o painel Som pelo ícone de volume da barra de tarefas"
     $description:zh-CN: "单击任务栏上的音量图标可直接打开“声音”面板"
-  - middleClickMute: false
+  - middleClickMute: true
     $name: "Middle-click to mute"
     $name:ru-RU: "Выключение звука средним кликом"
     $name:es-ES: "Silenciar con el botón central"
@@ -177,7 +175,7 @@ in this source file.
     $description:de-DE: Lautstärkeänderung pro Mausradraste, von 1 bis 100 Prozentpunkten
     $description:pt-BR: Variação do volume por passo da roda do mouse, de 1 a 100 pontos percentuais
     $description:zh-CN: 鼠标滚轮每滚动一格时的音量变化，范围为 1 到 100 个百分点
-  - microphoneVolumeMode: disabled
+  - microphoneVolumeMode: auto
     $name: Microphone volume
     $name:ru-RU: Громкость микрофона
     $name:es-ES: Volumen del micrófono
@@ -307,7 +305,7 @@ in this source file.
     $options:zh-CN:
     - enabled: 开启
     - disabled: 关闭
-  - selectorShape: default
+  - selectorShape: pills
     $name: Sound field shape
     $name:ru-RU: Форма полей устройств
     $name:es-ES: Forma de los selectores
@@ -321,13 +319,13 @@ in this source file.
     $description:pt-BR: No modo Cápsulas, os seletores fechados de saída, entrada e som espacial ficam arredondados no painel Som
     $description:zh-CN: 选择胶囊形后，声音面板中的输出、输入和空间音效选择框在关闭时呈胶囊形
     $options:
-    - default: Default
+    - default: Standard
     - pills: Pills
     $options:ru-RU:
-    - default: По умолчанию
+    - default: Стандартная
     - pills: Капсулы
     $options:es-ES:
-    - default: Predeterminada
+    - default: Estándar
     - pills: Cápsulas
     $options:de-DE:
     - default: Standard
@@ -336,7 +334,7 @@ in this source file.
     - default: Padrão
     - pills: Cápsulas
     $options:zh-CN:
-    - default: 默认
+    - default: 标准
     - pills: 胶囊形
   - hiddenApplications: [""]
     $name: "Hide from the volume mixer"
@@ -389,14 +387,14 @@ in this source file.
     $options:zh-CN:
     - auto: 自动
     - disabled: 禁用
-  - hideMediaWidget: false
+  - hideMediaWidget: true
     $name: Hide the media widget
     $name:ru-RU: Скрывать медиавиджет
     $name:es-ES: Ocultar el widget multimedia
     $name:de-DE: Medienwidget ausblenden
     $name:pt-BR: Ocultar o widget de mídia
     $name:zh-CN: 隐藏媒体小组件
-  - tileRows: "2"
+  - tileRows: "3"
     $name: Rows of tiles
     $name:ru-RU: Строки плиток
     $name:es-ES: Filas de mosaicos
@@ -414,7 +412,7 @@ in this source file.
     - "2": "2"
     - "3": "3"
     - "4": "4"
-  - tileShape: default
+  - tileShape: pills
     $name: Tile shape
     $name:ru-RU: Форма плиток
     $name:es-ES: Forma de los mosaicos
@@ -428,13 +426,13 @@ in this source file.
     $description:pt-BR: No modo Cápsulas, as bordas externas dos blocos das Configurações rápidas ficam arredondadas
     $description:zh-CN: 选择胶囊形后，快速设置磁贴的外侧边缘会变圆
     $options:
-    - default: Default
+    - default: Standard
     - pills: Pills
     $options:ru-RU:
-    - default: По умолчанию
+    - default: Стандартная
     - pills: Капсулы
     $options:es-ES:
-    - default: Predeterminada
+    - default: Estándar
     - pills: Cápsulas
     $options:de-DE:
     - default: Standard
@@ -443,7 +441,7 @@ in this source file.
     - default: Padrão
     - pills: Cápsulas
     $options:zh-CN:
-    - default: 默认
+    - default: 标准
     - pills: 胶囊形
   - additionalShortcuts:
     - shortcut2: none
@@ -790,7 +788,7 @@ in this source file.
     $name:pt-BR: "Alto-falante"
     $name:zh-CN: "扬声器"
   - ethernet:
-    - taskbar: true
+    - taskbar: false
       $name: "Taskbar"
       $name:ru-RU: "Панель задач"
       $name:es-ES: "Barra de tareas"
@@ -1005,9 +1003,6 @@ inline PCWSTR VolumeState(float value, bool muted) {
   constexpr PCWSTR names[] = {L"Mute", L"Volume_00", L"Volume_01", L"Volume_33", L"Volume_66"};
   return names[VolumeIcon(value, muted) + 1];
 }
-inline std::wstring VolumeRestMarker(std::wstring const &state) {
-  return state == L"Mute" ? L"Volume_01ToMute_End" : L"MuteTo" + state + L"_End";
-}
 struct SavedVolume {
   float last = .5f;
   void Observe(float value, bool) {
@@ -1024,9 +1019,8 @@ struct Device {
   bool current = false;
 };
 struct Snapshot {
-  uint64_t masterNoticeAt = 0, masterRevision = 0;
   std::vector<Device> output, input;
-  std::wstring outputId, inputId, error;
+  std::wstring outputId, inputId;
   float master = 0;
   bool muted = false, masterAvailable = false;
   float inputVolume = 0;
@@ -1055,7 +1049,7 @@ public:
 };
 enum class SystemVolumeRight { SoundSettings, Percentage, DeviceSettings };
 struct SoundOptions {
-  bool microphoneAuto = false, microphoneDeviceSettings = false, spatialSound = true;
+  bool microphoneAuto = true, microphoneDeviceSettings = false, spatialSound = true;
   SystemVolumeRight systemVolumeRight = SystemVolumeRight::SoundSettings;
   bool SettingsInHeader() const { return systemVolumeRight != SystemVolumeRight::SoundSettings; }
   bool operator==(SoundOptions const &) const = default;
@@ -1063,7 +1057,7 @@ struct SoundOptions {
 inline SoundOptions ParseSoundOptions(std::wstring_view microphone, std::wstring_view microphoneRight,
                                       std::wstring_view systemRight, std::wstring_view spatial) {
   SoundOptions options;
-  options.microphoneAuto = microphone == L"auto";
+  options.microphoneAuto = microphone.empty() || microphone == L"auto";
   options.microphoneDeviceSettings = microphoneRight == L"deviceSettings";
   options.spatialSound = spatial != L"disabled";
   if (systemRight == L"percentage")
@@ -1151,7 +1145,7 @@ class Audio final {
     std::wstring id;
     float value = 0;
     bool muted = false, available = false, active = true;
-    uint64_t revision = 0, noticeAt = 0;
+    uint64_t revision = 0;
     std::function<void()> publish;
   };
   struct VolumeNotify : winrt::implements<VolumeNotify, IAudioEndpointVolumeCallback> {
@@ -1172,7 +1166,6 @@ class Audio final {
           feed->muted = data->bMuted;
           feed->available = true;
           feed->revision++;
-          feed->noticeAt = GetTickCount64();
           publish = feed->publish;
         }
         if (publish)
@@ -1262,7 +1255,7 @@ class Audio final {
   std::shared_ptr<VolumeFeed> volumeFeed_ = std::make_shared<VolumeFeed>();
   winrt::com_ptr<VolumeNotify> volumeObserver_;
   std::map<std::wstring, SavedVolume> masters_;
-  std::wstring masterId_, error_;
+  std::wstring masterId_;
   unsigned long long revision_ = 0, applied_ = 0;
   std::atomic<unsigned long long> next_{0};
   static std::wstring Id(IMMDevice *device) {
@@ -1456,7 +1449,6 @@ class Audio final {
       winrt::check_hresult(inputVolume_->SetMute(FALSE, nullptr));
   }
   void Execute(Command const &cmd) {
-    error_.clear();
     auto value = Clamp(cmd.value);
     if (cmd.action == Action::ToggleEndpointMute) {
       if (!master_)
@@ -1498,7 +1490,6 @@ class Audio final {
     Snapshot state;
     state.revision = ++revision_;
     state.applied = applied_;
-    state.error = error_;
     state.outputId = DefaultDevice(eRender);
     BindMaster(state.outputId);
     if (master_) {
@@ -1567,6 +1558,7 @@ class Audio final {
                                             enumerator_.put_void()));
       auto observer = winrt::make_self<Notify>(wake_);
       winrt::check_hresult(enumerator_->RegisterEndpointNotificationCallback(observer.get()));
+      bool readFailed = false;
       while (!stop_) {
         std::deque<Command> pending;
         {
@@ -1577,20 +1569,20 @@ class Audio final {
           try {
             Execute(cmd);
           } catch (winrt::hresult_error const &ex) {
-            WCHAR code[32];
-            swprintf_s(code, L" (0x%08X)", unsigned(ex.code().value));
-            error_ = std::wstring(ex.message()) + code;
+            Wh_Log(L"Audio command failed (%d): %08X", int(cmd.action), unsigned(ex.code().value));
           }
           applied_ = cmd.serial;
         }
         auto retryAfter = std::chrono::seconds{1};
         try {
           retryAfter = Read();
+          readFailed = false;
         } catch (winrt::hresult_error const &ex) {
+          if (!readFailed)
+            Wh_Log(L"Audio refresh failed: %08X", unsigned(ex.code().value));
+          readFailed = true;
           {
             std::lock_guard lock(mutex_);
-            snapshot_.error =
-                std::wstring(L"Cannot refresh audio devices: ") + ex.message().c_str();
             snapshot_.applied = applied_;
           }
           if (publish_)
@@ -1609,17 +1601,11 @@ class Audio final {
       enumerator_->UnregisterEndpointNotificationCallback(observer.get());
       observer = nullptr;
     } catch (winrt::hresult_error const &ex) {
-      {
-        std::lock_guard lock(mutex_);
-        snapshot_.error = std::wstring(L"Core Audio: ") + ex.message().c_str();
-      }
+      Wh_Log(L"Core Audio worker failed: %08X", unsigned(ex.code().value));
       if (publish_)
         publish_();
     } catch (...) {
-      {
-        std::lock_guard lock(mutex_);
-        snapshot_.error = L"Core Audio worker stopped unexpectedly";
-      }
+      Wh_Log(L"Core Audio worker stopped unexpectedly");
       if (publish_)
         publish_();
     }
@@ -1693,8 +1679,6 @@ public:
         state.master = volumeFeed_->value;
         state.muted = volumeFeed_->muted;
         state.masterAvailable = true;
-        state.masterRevision = volumeFeed_->revision;
-        state.masterNoticeAt = volumeFeed_->noticeAt;
       }
     }
     return state;
@@ -1783,15 +1767,15 @@ struct ModSettings {
   std::vector<std::wstring> hidden;
   sound::SoundOptions sound;
   bool brightnessEnabled = true;
-  bool hideMediaWidget = false;
-  bool pillQuickTiles = false, pillSoundPickers = false;
-  int quickActionRows = 2;
+  bool hideMediaWidget = true;
+  bool pillQuickTiles = true, pillSoundPickers = true;
+  int quickActionRows = 3;
   sound::QuickShortcutSlots quickShortcuts{};
-  bool quickSoundAccess = true, trayMiddleClickMute = false;
-  bool separateTrayButtons = false;
+  bool quickSoundAccess = true, trayMiddleClickMute = true;
+  bool separateTrayButtons = true;
   int volumeWheelStep = 2;
   bool altQuickMixer = true, altSoundMixer = true, altTrayVolume = true,
-       altTrayEthernet = true, altQuickVolume = true, altSoundVolume = true,
+       altTrayEthernet = false, altQuickVolume = true, altSoundVolume = true,
        altAppUnmute = true, altSoundGear = true;
   bool operator==(ModSettings const &) const = default;
 };
@@ -2293,27 +2277,6 @@ inline winrt::Windows::Foundation::IActivationFactory NativeAnimatedFactory() {
     return NativeFactory(L"Microsoft.UI.Xaml.Controls.AnimatedIcon", module);
   }
 }
-inline U::AnimatedVisualPlayer NativeGlyphPlayer(U::IAnimatedVisualSource2 const &source) {
-  winrt::Windows::Foundation::IActivationFactory factory{nullptr};
-  try {
-    factory = winrt::get_activation_factory<U::AnimatedVisualPlayer>();
-  } catch (...) {
-    auto mux = GetModuleHandleW(L"Microsoft.UI.Xaml.dll");
-    if (!mux)
-      throw;
-    factory = NativeFactory(L"Microsoft.UI.Xaml.Controls.AnimatedVisualPlayer", mux);
-  }
-  IInspectable inner{nullptr};
-  auto player = factory.as<U::IAnimatedVisualPlayerFactory>().CreateInstance(nullptr, inner);
-  player.AutoPlay(false);
-  player.Source(source.as<U::IAnimatedVisualSource>());
-  player.Width(16);
-  player.Height(16);
-  player.IsHitTestVisible(false);
-  player.HorizontalAlignment(X::HorizontalAlignment::Center);
-  player.VerticalAlignment(X::VerticalAlignment::Center);
-  return player;
-}
 // The same 16 DIP QA_Volume is used in the panels and the separate tray
 // button. Use the owner's DPI even before the icon enters the visual tree.
 // Translate only the drawing, leaving layout and the hit target unchanged.
@@ -2349,45 +2312,6 @@ inline void CenterSpeaker(X::FrameworkElement const &visual, X::FrameworkElement
   animation.Children().Append(move);
   animation.Begin();
 }
-
-// QS recycles the mute button and can reset the visual to frame zero while
-// AnimatedIcon.State still reports the right volume. Seek the asset directly
-// on presentation and play its named transitions for actual volume changes.
-class QuickSpeaker {
-  U::IAnimatedVisualSource2 source_ = NativeVolumeSource();
-  U::AnimatedVisualPlayer player_ = NativeGlyphPlayer(source_);
-  X::ElementTheme theme_ = X::ElementTheme::Default;
-  std::wstring state_;
-
-public:
-  U::AnimatedVisualPlayer const &Visual() const { return player_; }
-  void Update(float value, bool muted, X::FrameworkElement const &owner, bool presenting) {
-    auto next = sound::VolumeState(value, muted);
-    auto theme = owner.ActualTheme();
-    if (theme != theme_ || state_.empty()) {
-      source_.SetColorProperty(L"Foreground", theme == X::ElementTheme::Light
-                                                  ? winrt::Windows::UI::Color{0xE4, 0, 0, 0}
-                                                  : winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF});
-      theme_ = theme;
-    }
-    if (!presenting && state_ == next)
-      return;
-    CenterSpeaker(player_, owner, next);
-    auto markers = source_.Markers();
-    bool animate = !presenting && !state_.empty() && player_.IsLoaded() &&
-                   winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
-    if (animate) {
-      auto path = state_ + L"To" + next;
-      if (markers.HasKey(path + L"_Start") && markers.HasKey(path + L"_End")) {
-        player_.PlayAsync(markers.Lookup(path + L"_Start"), markers.Lookup(path + L"_End"), false);
-        state_ = next;
-        return;
-      }
-    }
-    player_.SetProgress(markers.Lookup(sound::VolumeRestMarker(next)));
-    state_ = next;
-  }
-};
 
 // AnimatedIcon queues a state change that arrives during a transition and
 // plays it after the current one, so quick presses of a volume button played
@@ -2461,14 +2385,12 @@ class AnimatedVolume {
       }
     }
     Unwatch();
-    auto old = icon_;
     icon_ = next;
     Watch();
     // The previous icon stays until the new one is loaded, so no frame is empty.
-    auto weakOld = winrt::make_weak(old);
     auto weakHost = winrt::make_weak(host_);
     loading_ = next;
-    loadedToken_ = next.Loaded([this, weakOld, weakHost](IInspectable const &sender, auto &&) {
+    loadedToken_ = next.Loaded([this, weakHost](IInspectable const &sender, auto &&) {
       try {
         auto icon = sender.as<U::AnimatedIcon>();
         icon.Loaded(loadedToken_);
@@ -2560,10 +2482,10 @@ public:
   }
   // Always the isolating Grid (the icon inside it is replaced).
   X::FrameworkElement Isolated() { return host_; }
-  void Update(float value, bool muted, bool available = true,
-              X::FrameworkElement const &centerIn = nullptr) {
-    std::wstring state = available ? sound::VolumeState(value, muted) : L"Disabled";
-    if (state_ == state)
+  void Update(float value, bool muted, X::FrameworkElement const &centerIn = nullptr,
+              bool presenting = false) {
+    std::wstring state = sound::VolumeState(value, muted);
+    if (!presenting && state_ == state)
       return;
     if (centerIn) {
       try {
@@ -2574,6 +2496,14 @@ public:
     }
     auto previous = state_;
     state_ = state;
+    // The QS toggle can keep its state while the recycled visual returns
+    // to the first (muted) frame. Restore the current pose without replaying
+    // a transition from the previous opening. Keep the button and host intact.
+    if (presenting && !previous.empty() && host_.IsLoaded()) {
+      if (!loading_)
+        Redraw();
+      return;
+    }
     auto now = GetTickCount64();
     bool playing = !previous.empty() && now - changedAt_ < transitionMs;
     changedAt_ = now;
@@ -3204,14 +3134,13 @@ struct Owner {
   bool retired = false;
 };
 struct Thread {
-  bool closed = false;
   std::map<void *, Owner> owners;
   std::vector<std::shared_ptr<Operation>> operations;
 };
 inline std::mutex mutex;
 // As with Runtime, unreachable UI work must not be destroyed on the loader's
 // thread at process shutdown. StopExitWork releases reachable WinRT state on
-// its owning UI thread; the remaining closed records contain no WinRT values.
+// its owning UI thread and removes the corresponding thread record.
 [[clang::no_destroy]] inline std::map<DWORD, Thread> threads;
 // Scalar tombstones can be destroyed on the loader thread; WinRT-owning
 // records are erased on their UI thread instead of retaining empty buffers.
@@ -3226,7 +3155,7 @@ inline bool Allowed(DWORD thread, void *owner, uint64_t generation) {
   if (closedThreads.contains(thread))
     return false;
   auto it = threads.find(thread);
-  if (it == threads.end() || it->second.closed)
+  if (it == threads.end())
     return false;
   if (!owner)
     return true;
@@ -3244,8 +3173,6 @@ inline bool Accepts(X::FrameworkElement const &owner) {
   auto it = threads.find(GetCurrentThreadId());
   if (it == threads.end())
     return true;
-  if (it->second.closed)
-    return false;
   auto found = it->second.owners.find(id);
   return found == it->second.owners.end() || !found->second.retired ||
          !found->second.element.get();
@@ -3425,8 +3352,6 @@ inline void CancelExitWork(X::FrameworkElement const &owner) {
     if (exit_work::closedThreads.contains(GetCurrentThreadId()))
       return;
     auto &thread = exit_work::threads[GetCurrentThreadId()];
-    if (thread.closed)
-      return;
     auto &entry = thread.owners[id];
     entry.element = winrt::make_weak(owner);
     entry.retired = true;
@@ -3445,8 +3370,6 @@ inline void BeginExitWork(X::FrameworkElement const &owner) {
   if (exit_work::closedThreads.contains(GetCurrentThreadId()))
     return;
   auto &thread = exit_work::threads[GetCurrentThreadId()];
-  if (thread.closed)
-    return;
   // Keep the cancellation marker while the shell still holds the old page.
   // Once its weak reference expires no work can run against that instance.
   std::erase_if(thread.owners, [](auto const &item) {
@@ -3462,7 +3385,6 @@ inline void StopExitWork() {
     std::lock_guard lock(exit_work::mutex);
     exit_work::closedThreads.insert(GetCurrentThreadId());
     auto &thread = exit_work::threads[GetCurrentThreadId()];
-    thread.closed = true;
     pending.swap(thread.operations);
   }
   for (auto const &work : pending)
@@ -3805,8 +3727,7 @@ struct AppRow {
   bool alternateMute = false;
   std::shared_ptr<AnimatedVolume> levelIcon;
   sound::WheelVolume wheel;
-  double last = 50, before = 0, expected = NAN;
-  ULONGLONG verifyAt = 0;
+  double last = 50, before = 0;
   IInspectable model{nullptr};
   bool beforeValid = false;
   ULONGLONG unnamedSince = 0;
@@ -3879,8 +3800,6 @@ class SoundPage {
   unsigned long long pending_ = 0;
   std::set<void *> appIds_;
   std::set<void *> styledContainers_;
-  std::wstring pendingInputId_;
-  unsigned long long pendingInput_ = 0;
   X::DispatcherTimer gate_{nullptr};
   winrt::event_token gateTick_{};
   ULONGLONG gateStarted_ = 0;
@@ -4672,8 +4591,7 @@ class SoundPage {
       }
       if (id.empty())
         throw winrt::hresult_error(E_INVALIDARG, L"Clicked microphone has no endpoint ID");
-      pendingInputId_ = id;
-      pendingInput_ = audio_.Send({sound::Action::Input, id});
+      audio_.Send({sound::Action::Input, id});
       input_->flyout.Hide();
     } catch (...) {
       auto error = winrt::to_hresult();
@@ -4740,9 +4658,6 @@ class SoundPage {
     if (input_->list.SelectedItem() != selected)
       input_->list.SelectedItem(selected);
     input_->button.IsEnabled(!state.input.empty());
-    if (pendingInput_ && state.applied >= pendingInput_) {
-      pendingInput_ = 0;
-    }
   }
   void Mixer(C::TextBlock const &title) {
     auto header = Parent(title).as<C::Panel>();
@@ -4955,7 +4870,6 @@ class SoundPage {
     to_ = expanded_ ? mixerList_.DesiredSize().Height : 0;
     mixerList_.Height(from_);
     start_ = NowMs();
-    animFirst_ = true;
     EnsureAnimation();
     animation_.Start();
     StartAnimationLoop();
@@ -4967,8 +4881,7 @@ class SoundPage {
     return double(c.QuadPart) * 1000. / double(f.QuadPart);
   }
   std::function<void()> animationFrame_;
-  bool animFirst_ = false, renderingOn_ = false;
-  double frameStart_ = NAN;
+  bool renderingOn_ = false;
   winrt::event_token renderingToken_{};
   void StartAnimationLoop() {
     if (renderingOn_)
@@ -5011,10 +4924,6 @@ class SoundPage {
     animationFrame_ = [this] {
       auto t = std::min(1., (NowMs() - start_) / 220.);
       auto eased = PanelEase(t);
-      if (animFirst_) {
-        animFirst_ = false;
-        frameStart_ = frame_ && std::isfinite(frame_.Height()) ? frame_.Height() : wantedHeight_;
-      }
       // The shell may still add/reorder sessions while the list expands:
       // prepare new rows and re-measure the natural target on every tick.
       // A rebuild seen by the timer before LayoutUpdated must still be held.
@@ -5122,7 +5031,6 @@ class SoundPage {
           row->model = RowModel(slider);
           row->last = slider.Value() > 0 ? slider.Value() : 50;
           row->beforeValid = false;
-          row->expected = NAN;
           row->unnamedSince = 0;
         }
         // AppName once per row model (it was read on every pass, dozens of times per
@@ -5168,9 +5076,6 @@ class SoundPage {
                                                               : X::Visibility::Visible);
         journal_.Save(container, X::UIElement::OpacityProperty());
         container.Opacity(unnamed && hideUnnamed_ ? 0 : 1);
-        if (slider && std::isfinite(row->expected) && GetTickCount64() >= row->verifyAt) {
-          row->expected = NAN;
-        }
       }
     AlignRows();
     rowsDirty_ = false;
@@ -5566,7 +5471,7 @@ public:
   void MasterGlyph(float value, bool muted) {
     if (masterAnimation_)
       try {
-        masterAnimation_->Update(value, muted, true, page_);
+        masterAnimation_->Update(value, muted, page_);
         return;
       } catch (...) {
         Wh_Log(L"MasterAnimationError %08X", winrt::to_hresult());
@@ -5635,8 +5540,6 @@ public:
     if (lastAudio.revision) {
       auto c = lastAudio;
       c.applied = s.applied;
-      c.error = s.error;
-      c.masterNoticeAt = 0;
       c.revision = 0;
       return c;
     }
@@ -6006,13 +5909,13 @@ public:
       // Three ticks (~48 ms) with the same labels: provisional selections and new
       // VM row bindings settle before the content is shown.
       if (gateStable_ >= 3 || GetTickCount64() - gateStarted_ >= 400)
-        EndGate(ready);
+        EndGate();
     } catch (...) {
       Wh_Log(L"OpenGateError %08X", winrt::to_hresult());
-      EndGate(false);
+      EndGate();
     }
   }
-  void EndGate(bool ready) {
+  void EndGate() {
     if (gate_)
       gate_.Stop();
     gating_ = false;
@@ -6244,7 +6147,6 @@ public:
     if (opening && !gating_ && heldHeight_ > 0 && std::abs(to_ - from_) >= .25)
       ResizeNative();
     start_ = NowMs();
-    animFirst_ = true;
     EnsureAnimation();
     holdAnimation_ = true;
     animation_.Start();
@@ -6271,7 +6173,6 @@ public:
     if (!rowsTimer_.IsEnabled())
       rowsTimer_.Start();
   }
-  void MarkRowsDirty() { rowsDirty_ = true; }
   // Divider -> SV rail and SV rail -> panel edge: one StepPx each. The divider
   // is a 1 DIP border (one pixel), the SV control 32 DIP (centre at 16).
   void FooterMargins() {
@@ -6581,9 +6482,7 @@ public:
           if (before > 0)
             row->last = before;
           auto next = before > 0 ? 0 : row->last;
-          bool sent = WriteVolume(slider, row->model, next);
-          row->expected = sent ? next : NAN;
-          row->verifyAt = GetTickCount64() + 600;
+          WriteVolume(slider, row->model, next);
         }
       } catch (...) {
         Wh_Log(L"Native mute model: %08X", winrt::to_hresult());
@@ -6798,11 +6697,8 @@ public:
 
 
 namespace native {
-// System volume of the Quick Settings row, with the logic of SV on the Sound
-// page: the slider is the mod's own and writes go straight to the default
-// render endpoint (the role the Sound page uses), with the same mute rule
-// (sound::SavedVolume: mute = level 0, unmute = last level). The shell's own
-// slider updates the level through its pipeline and lags behind the pointer.
+// The Quick Settings slider writes directly to the default render endpoint.
+// Windows handles the original mute button. Dragging the slider to zero also mutes.
 // Changes made elsewhere arrive through the endpoint's volume callback (the
 // values come with it, no re-read); a default-device change re-opens the
 // endpoint. Core Audio callbacks store plain values and post an integer window
@@ -6879,14 +6775,11 @@ class QuickVolume {
   winrt::com_ptr<VolumeNotify> volumeNotify_;
   winrt::com_ptr<DeviceNotify> deviceNotify_;
   bool deviceRegistered_ = false;
-  std::map<std::wstring, sound::SavedVolume> saved_;
-  std::wstring id_;
   int mutedSet_ = -1;
   void CloseEndpoint() {
     if (volume_ && volumeNotify_)
       volume_->UnregisterControlChangeNotify(volumeNotify_.get());
     volume_ = nullptr;
-    id_.clear();
     mutedSet_ = -1;
   }
   void OpenEndpoint() {
@@ -6896,11 +6789,6 @@ class QuickVolume {
     winrt::com_ptr<IMMDevice> device;
     if (FAILED(enumerator_->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put())))
       return;
-    LPWSTR id = nullptr;
-    if (SUCCEEDED(device->GetId(&id)) && id) {
-      id_ = id;
-      CoTaskMemFree(id);
-    }
     if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
                                 volume_.put_void()))) {
       volume_ = nullptr;
@@ -6916,20 +6804,19 @@ public:
   QuickVolume &operator=(QuickVolume const &) = delete;
   // On the UI thread. `changed(value,muted)` runs there after any change of the
   // endpoint's level or mute; `reopened` after the default device changed.
-  bool Open(std::shared_ptr<VolumePulse> pulse, std::function<void(float, bool)> changed,
+  void Open(std::shared_ptr<VolumePulse> pulse, std::function<void(float, bool)> changed,
             std::function<void()> reopened) {
     SetPulse(std::move(pulse));
     changed_ = std::move(changed);
     reopened_ = std::move(reopened);
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
                                 __uuidof(IMMDeviceEnumerator), enumerator_.put_void())))
-      return false;
+      return;
     volumeNotify_ = winrt::make_self<VolumeNotify>(state_);
     deviceNotify_ = winrt::make_self<DeviceNotify>(state_);
     deviceRegistered_ =
         SUCCEEDED(enumerator_->RegisterEndpointNotificationCallback(deviceNotify_.get()));
     OpenEndpoint();
-    return bool(volume_);
   }
   // Called on the UI thread after Runtime has installed its window subclass.
   void SetPulse(std::shared_ptr<VolumePulse> pulse) {
@@ -6960,7 +6847,6 @@ public:
         reopened_();
     } else if (volume) {
       mutedSet_ = muted ? 1 : 0;
-      saved_[id_].Observe(value, muted);
       if (changed_)
         changed_(value, muted);
     }
@@ -6995,7 +6881,6 @@ public:
       return false;
     muted = m;
     mutedSet_ = m ? 1 : 0;
-    saved_[id_].Observe(value, muted);
     return true;
   }
   // As SV (sound::Audio::Execute): level from the slider, muted exactly at 0. The
@@ -7010,21 +6895,6 @@ public:
       volume_->SetMute(muted, nullptr);
       mutedSet_ = muted;
     }
-    saved_[id_].Observe(value, muted);
-  }
-  void ToggleMute() {
-    if (!volume_)
-      return;
-    float before = 0;
-    BOOL muted = FALSE;
-    if (FAILED(volume_->GetMasterVolumeLevelScalar(&before)) || FAILED(volume_->GetMute(&muted)))
-      return;
-    auto &saved = saved_[id_];
-    saved.Observe(before, muted);
-    auto value = saved.Toggle(before, muted);
-    volume_->SetMasterVolumeLevelScalar(value, nullptr);
-    volume_->SetMute(value <= 0, nullptr);
-    mutedSet_ = value <= 0 ? 1 : 0;
   }
 };
 } // namespace native
@@ -7470,7 +7340,7 @@ public:
     }
     wake_.notify_all();
   }
-  void Write(HMONITOR monitor, int value, Backend expected = Backend::Ddc) {
+  void Write(HMONITOR monitor, int value, Backend expected) {
     {
       std::lock_guard guard(lock_);
       writeMonitor_ = monitor;
@@ -8052,7 +7922,6 @@ class QuickPage {
   ULONGLONG missingBrightnessSince_ = 0;
   bool nativeBrightnessAvailable_ = false;
   C::Button night_{nullptr}, display_{nullptr};
-  X::FrameworkElement brightnessGlyph_{nullptr};
   C::Slider bright_{nullptr};
   U::AnimatedIcon nightIcon_{nullptr};
   U::IAnimatedIconStatics statics_{nullptr};
@@ -8068,9 +7937,6 @@ class QuickPage {
   int nightStartPage_ = 0;
   int nightSearchPage_ = 0;
   ULONGLONG nightSearchAfter_ = 0;
-  U::AnimatedVisualPlayer brightPlayer_{nullptr};
-  U::IAnimatedVisualSource2 brightSource_{nullptr};
-  double brightFrom_ = 0, brightTo_ = 1;
   HMONITOR monitor_ = nullptr, requestedMonitor_ = nullptr;
   unsigned seenRevision_ = 0;
   ULONGLONG lastRead_ = 0, lastUser_ = 0;
@@ -8093,7 +7959,7 @@ class QuickPage {
     return done_.insert({winrt::get_abi(object), tag}).second;
   }
   SliderLook Look() { return {journal_, revoke_, thinSliders_}; }
-  // The volume row's own slider and mute button (QuickVolume).
+  // The custom slider shares the Windows mute button.
   std::unique_ptr<QuickVolume> quickVolume_;
   std::shared_ptr<VolumePulse> volumePulse_;
   ModSettings settings_;
@@ -8101,7 +7967,7 @@ class QuickPage {
   P::ButtonBase quickMute_{nullptr};
   C::Button quickMixerButton_{nullptr};
   IInspectable originalMixerIcon_{nullptr};
-  std::unique_ptr<QuickSpeaker> quickIcon_;
+  std::unique_ptr<AnimatedVolume> quickIcon_;
   sound::WheelVolume volumeWheel_;
   int quickGlyph_ = -2;
   bool quickSync_ = false, quickAvailable_ = false;
@@ -8132,7 +7998,7 @@ class QuickPage {
   void QuickGlyph(float value, bool muted, bool presenting = false) {
     if (quickIcon_) {
       try {
-        auto const &visual = quickIcon_->Visual();
+        auto visual = quickIcon_->Isolated();
         if (quickMute_ && quickMute_.Content() != visual) {
           quickMute_.Content(visual);
           presenting = true;
@@ -8388,7 +8254,7 @@ class QuickPage {
     C::ToolTipService::SetToolTip(b, winrt::box_value(name));
     return b;
   }
-  C::Button ShortcutButton(sound::QuickShortcut action, double iconSize = 0) {
+  C::Button ShortcutButton(sound::QuickShortcut action) {
     using S = sound::QuickShortcut;
     PCWSTR name = nullptr, uri = nullptr;
     wchar_t glyph = 0;
@@ -8453,7 +8319,7 @@ class QuickPage {
     }
     auto button = IconButton(name);
     button.Margin({4, 0, 4, 0});
-    button.Content(SymbolGlyph(view_, glyph, iconSize > 0 ? iconSize : FittedGlyphSize(view_)));
+    button.Content(SymbolGlyph(view_, glyph, FittedGlyphSize(view_)));
     Keep(button.Click(winrt::auto_revoke, [uri](auto &&, auto &&) {
       ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
     }));
@@ -8519,14 +8385,6 @@ class QuickPage {
     auto row = Grid(L"40,*,40");
     row.Height(39.2);
     row.Visibility(X::Visibility::Collapsed);
-    try {
-      BrightnessIcon();
-      brightnessGlyph_ = brightPlayer_;
-    } catch (...) {
-      Wh_Log(L"QuickBrightnessPlayerError %08X", winrt::to_hresult());
-      brightnessGlyph_ = SymbolGlyph(view_, 0xe706);
-    }
-    row.Children().Append(brightnessGlyph_);
     bright_ = C::Slider();
     if (auto style = Resource(view_, L"HeaderIconSliderStyle").try_as<X::Style>())
       bright_.Style(style);
@@ -8548,7 +8406,6 @@ class QuickPage {
       lastUser_ = GetTickCount64();
       brightCache[monitor_] = {value, brightnessBackend_};
       ddc_->Write(monitor_, value, brightnessBackend_);
-      ShowBrightness(value);
     }));
     Keep(bright_.PointerWheelChanged(
         winrt::auto_revoke, [this](auto &&, X::Input::PointerRoutedEventArgs const &args) {
@@ -8569,36 +8426,6 @@ class QuickPage {
         }));
     brightRow_ = row;
     return row;
-  }
-  // QA_Brightness has two markers, Brightness_at_0 and Brightness_at_100: the
-  // icon is drawn for a level between them (the native slider's player). An
-  // AnimatedVisualPlayer shows it at the slider's level; AnimatedIcon could only
-  // snap to the two ends.
-  void BrightnessIcon() {
-    auto source = NativeSource(L"ControlCenter.QA_Brightness");
-    brightSource_ = source;
-    if (auto markers = source.Markers()) {
-      if (markers.HasKey(L"Brightness_at_0"))
-        brightFrom_ = markers.Lookup(L"Brightness_at_0");
-      if (markers.HasKey(L"Brightness_at_100"))
-        brightTo_ = markers.Lookup(L"Brightness_at_100");
-    }
-    brightPlayer_ = NativeGlyphPlayer(source);
-  }
-  void ShowBrightness(int value) {
-    if (!brightPlayer_)
-      return;
-    try {
-      if (brightSource_) {
-        bool light = view_.ActualTheme() == X::ElementTheme::Light;
-        brightSource_.SetColorProperty(L"Foreground",
-                                       light ? winrt::Windows::UI::Color{0xE4, 0, 0, 0}
-                                             : winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF});
-      }
-      brightPlayer_.SetProgress(brightFrom_ +
-                                (brightTo_ - brightFrom_) * std::clamp(value, 0, 100) / 100.);
-    } catch (...) {
-    }
   }
   // Night light status, read (never written) from the shell's CloudStore state
   // (byte 18: 0x15 on, 0x13 off).
@@ -8995,8 +8822,6 @@ class QuickPage {
       }
       visibleShortcuts_ = std::move(shortcuts);
     }
-    if (brightnessGlyph_)
-      brightnessGlyph_.Visibility(show ? X::Visibility::Collapsed : X::Visibility::Visible);
   }
   void BrightnessName() {
     if (!bright_)
@@ -9010,7 +8835,7 @@ class QuickPage {
       X::Automation::AutomationProperties::SetName(bright_, name);
   }
   bool PanelVisible() { return WindowShown(host_); }
-  void ApplyBright(int value, bool nativeAvailable) {
+  void ApplyBright(int value) {
     ddcBrightness_ = value;
     if (!bright_)
       return;
@@ -9019,8 +8844,6 @@ class QuickPage {
       bright_.Value(value);
       sync_ = false;
     }
-    if (value >= 0 && !nativeAvailable)
-      ShowBrightness(value);
   }
   // Panel monitor: cached value at once, a DDC/CI read on opening and every 3 s
   // while open (not while the user is changing it).
@@ -9038,7 +8861,7 @@ class QuickPage {
       auto cached = brightCache.find(monitor);
       brightnessBackend_ = cached != brightCache.end() ? cached->second.backend : Ddc::Backend::None;
       BrightnessName();
-      ApplyBright(cached != brightCache.end() ? cached->second.value : -1, nativeAvailable);
+      ApplyBright(cached != brightCache.end() ? cached->second.value : -1);
     }
     if (!ddc_)
       return;
@@ -9062,7 +8885,7 @@ class QuickPage {
           Wh_Log(L"Monitor brightness backend %d: error %d", int(r.backend), r.error);
         brightnessError_ = r.error;
         if (now - lastUser_ > 1500 || !r.supported || r.error || modeChanged)
-          ApplyBright(value, nativeAvailable);
+          ApplyBright(value);
       }
     }
   }
@@ -9577,7 +9400,7 @@ class QuickPage {
       return;
     if (settings_.altQuickVolume)
       try {
-        quickIcon_ = std::make_unique<QuickSpeaker>();
+        quickIcon_ = std::make_unique<AnimatedVolume>();
       } catch (...) {
         Wh_Log(L"QuickVolumeIconError %08X", winrt::to_hresult());
       }
@@ -9606,7 +9429,7 @@ class QuickPage {
     quickMute_ = mute;
     quickGlyph_ = -2;
     if (quickIcon_)
-      mute.Content(quickIcon_->Visual());
+      mute.Content(quickIcon_->Isolated());
     Keep(mute.Loaded(winrt::auto_revoke, [this](auto &&, auto &&) {
       try {
         if (!restoring_ && quickIcon_)
@@ -10032,7 +9855,7 @@ class QuickPage {
       dirty_ = true;
     }
   }
-  void Ensure(bool opening = false) {
+  void Ensure(bool opening) {
     if (restoring_ || !view_ || std::exchange(arranging_, true))
       return;
     // Updating the native page extent can synchronously raise LayoutUpdated.
@@ -10233,8 +10056,8 @@ public:
       quickGlyph_ = -2;
       if (next.altQuickVolume)
         try {
-          quickIcon_ = std::make_unique<QuickSpeaker>();
-          quickMute_.Content(quickIcon_->Visual());
+          quickIcon_ = std::make_unique<AnimatedVolume>();
+          quickMute_.Content(quickIcon_->Isolated());
         } catch (...) {
           quickIcon_.reset();
           Wh_Log(L"QuickVolumeIconError %08X", winrt::to_hresult());
@@ -10267,10 +10090,7 @@ public:
     } catch (...) {
       Wh_Log(L"QuickNightPagerRestoreError %08X", winrt::to_hresult());
     }
-    if (quickVolume_) {
-      quickVolume_->Close();
-      quickVolume_.reset();
-    }
+    quickVolume_.reset();
     quickSlider_ = nullptr;
     quickMute_ = nullptr;
     quickIcon_ = nullptr;
@@ -10303,7 +10123,7 @@ namespace native::tray {
 // Keep the battery's position even on a taskbar where it is currently absent.
 enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications, Overflow, Outside };
 enum class PanelPage { Closed, Quick, Bluetooth, Network, Sound, Other };
-enum class PanelAction { Open, Dismiss, SwitchToQuick };
+enum class PanelAction { Open, Dismiss, SwitchToQuick, WaitForQuickHide };
 
 // The shell opens Quick Settings asynchronously after dismissing an L2.
 // A newer tray press can land in the gap between the two windows.
@@ -10354,7 +10174,9 @@ inline TrayPart ActiveButton(PanelPage page) {
   }
 }
 
-inline PanelAction ActionFor(TrayPart part, PanelPage page) {
+inline PanelAction ActionFor(TrayPart part, PanelPage page, bool reopening = false) {
+  if (reopening && part == TrayPart::Quick && page == PanelPage::Quick)
+    return PanelAction::WaitForQuickHide;
   if (part == TrayPart::Quick && page != PanelPage::Closed && page != PanelPage::Quick)
     return PanelAction::SwitchToQuick;
   if (part != TrayPart::None && part == ActiveButton(page))
@@ -10441,7 +10263,7 @@ struct SoundLaunch {
 };
 
 using ButtonOrder = std::array<TrayPart, 5>;
-inline constexpr ButtonOrder defaultOrder{TrayPart::Bluetooth, TrayPart::Network, TrayPart::Sound,
+inline constexpr ButtonOrder defaultOrder{TrayPart::Sound, TrayPart::Bluetooth, TrayPart::Network,
                                          TrayPart::Battery, TrayPart::Quick};
 
 inline int EncodeOrder(ButtonOrder const &order) {
@@ -11586,8 +11408,9 @@ inline void StopBridge() {
       Wh_Log(L"Control Center UI thread %u has exited; retaining its XAML state", thread);
       continue;
     }
-    HWND handle = state->pulseWindow && IsWindow(state->pulseWindow) ? state->pulseWindow
-                                                                     : ThreadWindow(thread);
+    // pulseWindow is owned and replaced by the UI thread, including during
+    // WM_NCDESTROY. Resolve a live dispatch window without reading its state.
+    HWND handle = ThreadWindow(thread);
     if (handle && GetWindowThreadProcessId(handle, nullptr) == thread && Dispatch(handle, stop))
       continue;
     // A dispatcher shutting down can complete without invoking the delegate.
@@ -11763,6 +11586,7 @@ inline HMODULE WINAPI HostLoaded(LPCWSTR path, HANDLE file, DWORD flags) {
 // site borrows the first icon for a given system image list entry. Other
 // callers (including future builds which may free their icons) own copies.
 namespace mixer_icons {
+inline HMODULE storage = nullptr;
 inline decltype(&SHGetFileInfoW) original = nullptr;
 inline std::mutex mutex;
 inline std::map<std::pair<DWORD_PTR, int>, HICON> icons;
@@ -11811,6 +11635,20 @@ inline DWORD_PTR WINAPI FileInfo(LPCWSTR path, DWORD attributes, SHFILEINFOW *in
     }
   return result;
 }
+// On a fresh ShellHost the mod can start before Windows.Storage is mapped.
+// AudioHandlers imports the shellfolders API set, bypassing the Shell32
+// wrapper. Keep the actual target loaded until Windhawk removes the hook.
+inline void Install() {
+  storage = LoadLibraryExW(L"windows.storage.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!storage) {
+    Wh_Log(L"Mixer icon cache unavailable: Windows.Storage error %u", GetLastError());
+    return;
+  }
+  auto fileInfo = reinterpret_cast<decltype(&SHGetFileInfoW)>(
+      GetProcAddress(storage, "SHGetFileInfoW"));
+  if (!fileInfo || !WindhawkUtils::SetFunctionHook(fileInfo, FileInfo, &original))
+    Wh_Log(L"Mixer icon cache unavailable: SHGetFileInfoW hook failed");
+}
 } // namespace mixer_icons
 
 inline bool InitializeHost() {
@@ -11819,15 +11657,13 @@ inline bool InitializeHost() {
       kernel ? reinterpret_cast<HostLoad>(GetProcAddress(kernel, "LoadLibraryExW")) : nullptr;
   if (!load || !WindhawkUtils::SetFunctionHook(load, HostLoaded, &originalHostLoad))
     return false;
-  // The shellfolders API set used by AudioHandlers resolves directly to
-  // Windows.Storage, bypassing the Shell32 wrapper.
-  if (auto storage = GetModuleHandleW(L"windows.storage.dll"))
-    if (auto fileInfo = reinterpret_cast<decltype(&SHGetFileInfoW)>(
-            GetProcAddress(storage, "SHGetFileInfoW")))
-      WindhawkUtils::SetFunctionHook(fileInfo, mixer_icons::FileInfo, &mixer_icons::original);
-  if (auto controlCenter = GetModuleHandleW(L"ControlCenter.dll"))
-    return HookControlCenter(controlCenter, false);
-  Wh_Log(L"Waiting for ControlCenter.dll to be loaded by the shell");
+  if (auto controlCenter = GetModuleHandleW(L"ControlCenter.dll")) {
+    if (!HookControlCenter(controlCenter, false))
+      return false;
+  } else {
+    Wh_Log(L"Waiting for ControlCenter.dll to be loaded by the shell");
+  }
+  mixer_icons::Install();
   return true;
 }
 inline void AfterHostInit() {
@@ -11838,14 +11674,12 @@ inline void AfterHostInit() {
 }
 inline void StopHost() {
   {
-    std::lock_guard installLock(discoveryInstallMutex);
-    // Finish any symbol installation before the module can be unloaded.
-  }
-  {
     std::lock_guard lock(discoveryMutex);
     // stopping is already set by Wh_ModUninit; wait only for runtime creation.
   }
   StopBridge();
+  if (auto storage = std::exchange(mixer_icons::storage, nullptr))
+    FreeLibrary(storage);
 }
 } // namespace native
 
@@ -11860,8 +11694,10 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
   settings.volumeWheelStep = sound::VolumeWheelStep(readInt(L"sound.volumeWheelStep"));
   settings.brightnessEnabled = readString(L"quickSettings.brightnessMode") != L"disabled";
   settings.hideMediaWidget = readInt(L"quickSettings.hideMediaWidget") != 0;
-  settings.pillQuickTiles = readString(L"quickSettings.tileShape") == L"pills";
-  settings.pillSoundPickers = readString(L"sound.selectorShape") == L"pills";
+  if (auto shape = readString(L"quickSettings.tileShape"); !shape.empty())
+    settings.pillQuickTiles = shape == L"pills";
+  if (auto shape = readString(L"sound.selectorShape"); !shape.empty())
+    settings.pillSoundPickers = shape == L"pills";
   settings.sound = sound::ParseSoundOptions(readString(L"sound.microphoneVolumeMode"),
                                            readString(L"sound.microphoneVolumeRight"),
                                            readString(L"sound.systemVolumeRight"),
@@ -11898,7 +11734,8 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 namespace native::tray {
-inline std::atomic<bool> stopping{false}, moduleHooked{false};
+inline std::atomic<bool> moduleHooked{false};
+inline std::mutex menuInstallMutex, trayInstallMutex;
 
 // Globals that own threads, COM objects or XAML references are never destroyed
 // by the C++ runtime: Shutdown releases them explicitly, and destructors run at
@@ -12110,12 +11947,10 @@ struct Record {
   unsigned redrawn = 0;
   std::vector<std::function<void()>> glyphRevoke;
   bool separateSpeaker = false;
-  int hiddenCount = -1;
   unsigned attempts = 0;
   bool attached = false, refreshing = false, glyphScanPending = true, leafWatchesFailed = false;
   std::map<void *, LeafWatch> watchedLeaves;
-  int kind = 0, netState = 0;
-  bool networkSeen = false; // kind: 1 volume, 2 wired network
+  int kind = 0, netState = 0; // kind: 1 volume, 2 network
 };
 [[clang::no_destroy]] inline std::optional<std::vector<std::shared_ptr<Record>>> recordStorage;
 // Accessed under recordsMutex. Only live records survive shutdown when their
@@ -12371,6 +12206,7 @@ struct TrayPanel {
 };
 inline TrayPanel CurrentPanel(HWND taskbar);
 inline bool SoundShortcutAvailable();
+inline void CancelPendingQuick();
 
 // OmniButton resets to Normal when a flyout closes, even if the pointer
 // hasn't moved. Only restore hover when the taskbar actually owns the hit.
@@ -12649,6 +12485,8 @@ class ButtonStrip : public std::enable_shared_from_this<ButtonStrip> {
 
   void Start(int slot, double axis, uint32_t pointer) {
     auto part = cells_[slot].part;
+    // A newer press wins even if the old window hides before button-up.
+    CancelPendingQuick();
     // XAML can turn the second tap into DoubleTapped. Use the paired mouse
     // events for Sound, and sample the real window before it loses focus.
     bool sound = part == TrayPart::Sound && SettingsSnapshot().quickSoundAccess &&
@@ -12808,6 +12646,7 @@ public:
   bool SuppressClick() const {
     return drag_.active || press_.directSound || press_.dismissed || GetTickCount64() < suppressUntil_;
   }
+  bool ReopeningQuick() const { return press_.reopening && !press_.directSound; }
   C::Grid Grid() const { return grid_; }
 
   void Add(TrayPart part, C::ItemsControl const &button) {
@@ -13207,18 +13046,25 @@ struct PendingQuick {
   QuickReopen reopen;
 };
 inline thread_local PendingQuick pendingQuick;
+inline void CancelPendingQuick() { pendingQuick = {}; }
 inline void RequestTraySelection(HWND taskbar, TrayPart part);
 
-inline bool ClickTrayPart(HWND taskbar, TrayPart part) {
-  pendingQuick = {};
+inline bool ClickTrayPart(HWND taskbar, TrayPart part, bool reopening = false) {
+  CancelPendingQuick();
   if (stopping)
     return false;
   auto current = CurrentPanel(taskbar);
-  auto action = ActionFor(part, current.page);
+  auto action = ActionFor(part, current.page, reopening);
   // Includes keyboard activation and presses forwarded from the input switcher.
   RequestTraySelection(taskbar, part);
   if (action == PanelAction::Open)
     return ActivateTrayPart(part);
+  if (action == PanelAction::WaitForQuickHide) {
+    // During a cold opening the outgoing root can outlive two full clicks.
+    // Toggling it again before the hide event loses the last activation.
+    pendingQuick = {taskbar, current.window, GetTickCount64() + 450, {}};
+    return true;
+  }
   if (action == PanelAction::SwitchToQuick)
     pendingQuick = {taskbar, current.window, GetTickCount64() + 1200, {}};
   if (ActivateTrayPart(TrayPart::Quick))
@@ -13452,7 +13298,7 @@ class SplitTray {
         auto strip = weak.lock();
         if (!strip || stopping || strip->SuppressClick())
           return;
-        ClickTrayPart(strip->Taskbar(), part);
+        ClickTrayPart(strip->Taskbar(), part, strip->ReopeningQuick());
       } catch (...) {
         Wh_Log(L"Tray shortcut activation: %08X", winrt::to_hresult());
       }
@@ -14514,6 +14360,9 @@ inline void HookTrayMenus() {
     // Slots from the stable Windows.UI.Xaml WinRT ABI (including IInspectable).
     auto table = *reinterpret_cast<void ***>(winrt::get_abi(base));
     auto table5 = *reinterpret_cast<void ***>(winrt::get_abi(withOptions));
+    std::lock_guard installLock(menuInstallMutex);
+    if (stopping)
+      return;
     bool basic = WindhawkUtils::SetFunctionHook(reinterpret_cast<ShowFlyout>(table[14]),
                                                ShowTrayFlyout, &originalShowFlyout);
     bool options = WindhawkUtils::SetFunctionHook(
@@ -14527,17 +14376,6 @@ inline void HookTrayMenus() {
     trayMenuHookStarted = false;
     Wh_Log(L"TrayMenuHookError %08X", winrt::to_hresult());
   }
-}
-inline void CopySlot(X::FrameworkElement const &to, X::FrameworkElement const &from) {
-  to.HorizontalAlignment(from.HorizontalAlignment());
-  to.VerticalAlignment(from.VerticalAlignment());
-  to.Margin(from.Margin());
-  C::Grid::SetColumn(to, C::Grid::GetColumn(from));
-  C::Grid::SetRow(to, C::Grid::GetRow(from));
-  C::Grid::SetColumnSpan(to, C::Grid::GetColumnSpan(from));
-  C::Grid::SetRowSpan(to, C::Grid::GetRowSpan(from));
-  C::Canvas::SetZIndex(to, C::Canvas::GetZIndex(from));
-  to.IsHitTestVisible(false);
 }
 inline void RestoreGlyphs(std::shared_ptr<Record> const &record) {
   for (auto &revoke : record->glyphRevoke)
@@ -14557,7 +14395,7 @@ inline void RemoveVisual(std::shared_ptr<Record> const &record) {
   }
   record->visual = nullptr;
 }
-// Opacity only, journaled, kept at 0 against template/transition writes (as volume).
+// Restore native opacity on detach and suppress template writes while our glyph is visible.
 inline void HideLeaves(std::shared_ptr<Record> const &record,
                        std::vector<X::FrameworkElement> const &leaves) {
   for (auto const &node : leaves) {
@@ -14587,7 +14425,7 @@ inline void HideLeaves(std::shared_ptr<Record> const &record,
         record->glyphRevoke.push_back(
             [node, property, token] { node.UnregisterPropertyChangedCallback(property, token); });
       } catch (...) {
-        Wh_Log(L"Network glyph opacity watch unavailable; timer retained: %08X",
+        Wh_Log(L"Native glyph opacity watch unavailable; timer retained: %08X",
                winrt::to_hresult());
       }
   }
@@ -14764,8 +14602,6 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     record->parent = winrt::make_weak(parent.as<C::Panel>());
     record->attached = true;
     record->kind = kind;
-    if (kind == 2)
-      record->networkSeen = true;
     // Audio/network pulses and Text/Glyph callbacks drive updates. Poll only
     // while a template has no observable glyph leaves yet.
     if (record->timer)
@@ -14783,13 +14619,8 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
   if (!native || !parent)
     return;
   if (!state.masterAvailable) {
-    if (record->visual) {
-      uint32_t index;
-      if (parent.Children().IndexOf(record->visual, index))
-        parent.Children().RemoveAt(index);
-    }
     RestoreGlyphs(record);
-    record->visual = nullptr;
+    RemoveVisual(record);
     record->animated.reset();
     return;
   }
@@ -14808,60 +14639,22 @@ inline void Refresh(std::shared_ptr<Record> const &record) {
     record->animated = std::move(animated);
     record->separateSpeaker = part == TrayPart::Sound;
   }
-  record->animated->Update(state.master, state.muted, true, record->separateSpeaker ? icon : nullptr);
+  record->animated->Update(state.master, state.muted, record->separateSpeaker ? icon : nullptr);
   // Never hide the old image before its replacement is attached. No clipping
   // or layout changes: only glyph-leaf opacity, including transition copies.
   try {
-    int hidden = 0;
     std::vector<X::FrameworkElement> leaves;
     Find(icon, [&](auto const &node) {
       if (VolumeLeaf(node))
         leaves.push_back(node);
       return false;
     });
-    for (auto const &node : leaves) {
-      auto property = X::UIElement::OpacityProperty();
-      auto key = std::make_pair(winrt::get_abi(node), winrt::get_abi(property));
-      bool fresh = !record->glyphJournal.saved.contains(key);
-      record->glyphJournal.Save(node, property);
-      node.Opacity(0);
-      hidden++;
-      if (fresh)
-        try {
-          auto guard = std::make_shared<bool>(false);
-          auto weak = winrt::make_weak(node);
-          auto token =
-              node.RegisterPropertyChangedCallback(property, [weak, guard](auto &&, auto &&) {
-                if (stopping || *guard)
-                  return;
-                if (auto glyph = weak.get(); glyph && glyph.Opacity() != 0) {
-                  *guard = true;
-                  try {
-                    glyph.Opacity(0);
-                  } catch (...) {
-                  }
-                  *guard = false;
-                }
-              });
-          record->glyphRevoke.push_back(
-              [node, property, token] { node.UnregisterPropertyChangedCallback(property, token); });
-        } catch (...) {
-          Wh_Log(L"Native glyph opacity watch unavailable; timer retained: %08X",
-                 winrt::to_hresult());
-        }
-    }
-    if (hidden != record->hiddenCount) {
-      record->hiddenCount = hidden;
-    }
+    HideLeaves(record, leaves);
   } catch (...) {
     Wh_Log(L"TrayLastError %08X", winrt::to_hresult());
     RestoreGlyphs(record);
-    if (record->visual) {
-      uint32_t index;
-      if (parent.Children().IndexOf(record->visual, index))
-        parent.Children().RemoveAt(index);
-      record->visual = nullptr;
-    }
+    RemoveVisual(record);
+    record->animated.reset();
     throw;
   }
 }
@@ -15396,14 +15189,15 @@ inline Load originalLoad = nullptr;
 inline HMODULE WINAPI Loaded(LPCWSTR path, HANDLE file, DWORD flags) {
   auto module = originalLoad(path, file, flags);
   if (module && !stopping && module == GetModuleHandleW(L"SystemTray.dll") &&
-      !moduleHooked.exchange(true))
-    if (HookTray(module))
+      !moduleHooked.exchange(true)) {
+    std::lock_guard installLock(trayInstallMutex);
+    if (!stopping && HookTray(module))
       Wh_ApplyHookOperations();
+  }
   return module;
 }
 inline bool Initialize(HINSTANCE instance) {
   moduleInstance = instance;
-  stopping = false;
   audio.emplace();
   powerWake.emplace([] {
     ++redrawGeneration;
@@ -15676,8 +15470,13 @@ void Wh_ModAfterInit() {
 }
 void Wh_ModBeforeUninit() {
   native::stopping = true;
-  // Late UI-thread hook installation must finish before Windhawk removes hooks.
-  std::lock_guard lock(native::slider_tooltip::installMutex);
+  // Windhawk removes hooks after this callback. Drain late installers here,
+  // while hook registration and Wh_ApplyHookOperations are still valid.
+  if (native::explorer) {
+    std::scoped_lock lock(native::tray::trayInstallMutex, native::tray::menuInstallMutex);
+  } else {
+    std::scoped_lock lock(native::discoveryInstallMutex, native::slider_tooltip::installMutex);
+  }
 }
 void Wh_ModUninit() {
   native::stopping = true;

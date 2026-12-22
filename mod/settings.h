@@ -10,8 +10,10 @@ inline ModSettings ReadPanelSettings(auto readInt, auto readString) {
   settings.volumeWheelStep = sound::VolumeWheelStep(readInt(L"sound.volumeWheelStep"));
   settings.brightnessEnabled = readString(L"quickSettings.brightnessMode") != L"disabled";
   settings.hideMediaWidget = readInt(L"quickSettings.hideMediaWidget") != 0;
-  settings.pillQuickTiles = readString(L"quickSettings.tileShape") == L"pills";
-  settings.pillSoundPickers = readString(L"sound.selectorShape") == L"pills";
+  if (auto shape = readString(L"quickSettings.tileShape"); !shape.empty())
+    settings.pillQuickTiles = shape == L"pills";
+  if (auto shape = readString(L"sound.selectorShape"); !shape.empty())
+    settings.pillSoundPickers = shape == L"pills";
   settings.sound = sound::ParseSoundOptions(readString(L"sound.microphoneVolumeMode"),
                                            readString(L"sound.microphoneVolumeRight"),
                                            readString(L"sound.systemVolumeRight"),

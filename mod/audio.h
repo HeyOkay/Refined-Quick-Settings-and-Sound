@@ -74,7 +74,7 @@ class Audio final {
     std::wstring id;
     float value = 0;
     bool muted = false, available = false, active = true;
-    uint64_t revision = 0, noticeAt = 0;
+    uint64_t revision = 0;
     std::function<void()> publish;
   };
   struct VolumeNotify : winrt::implements<VolumeNotify, IAudioEndpointVolumeCallback> {
@@ -95,7 +95,6 @@ class Audio final {
           feed->muted = data->bMuted;
           feed->available = true;
           feed->revision++;
-          feed->noticeAt = GetTickCount64();
           publish = feed->publish;
         }
         if (publish)
@@ -185,7 +184,7 @@ class Audio final {
   std::shared_ptr<VolumeFeed> volumeFeed_ = std::make_shared<VolumeFeed>();
   winrt::com_ptr<VolumeNotify> volumeObserver_;
   std::map<std::wstring, SavedVolume> masters_;
-  std::wstring masterId_, error_;
+  std::wstring masterId_;
   unsigned long long revision_ = 0, applied_ = 0;
   std::atomic<unsigned long long> next_{0};
   static std::wstring Id(IMMDevice *device) {
@@ -379,7 +378,6 @@ class Audio final {
       winrt::check_hresult(inputVolume_->SetMute(FALSE, nullptr));
   }
   void Execute(Command const &cmd) {
-    error_.clear();
     auto value = Clamp(cmd.value);
     if (cmd.action == Action::ToggleEndpointMute) {
       if (!master_)
@@ -421,7 +419,6 @@ class Audio final {
     Snapshot state;
     state.revision = ++revision_;
     state.applied = applied_;
-    state.error = error_;
     state.outputId = DefaultDevice(eRender);
     BindMaster(state.outputId);
     if (master_) {
@@ -490,6 +487,7 @@ class Audio final {
                                             enumerator_.put_void()));
       auto observer = winrt::make_self<Notify>(wake_);
       winrt::check_hresult(enumerator_->RegisterEndpointNotificationCallback(observer.get()));
+      bool readFailed = false;
       while (!stop_) {
         std::deque<Command> pending;
         {
@@ -500,20 +498,20 @@ class Audio final {
           try {
             Execute(cmd);
           } catch (winrt::hresult_error const &ex) {
-            WCHAR code[32];
-            swprintf_s(code, L" (0x%08X)", unsigned(ex.code().value));
-            error_ = std::wstring(ex.message()) + code;
+            Wh_Log(L"Audio command failed (%d): %08X", int(cmd.action), unsigned(ex.code().value));
           }
           applied_ = cmd.serial;
         }
         auto retryAfter = std::chrono::seconds{1};
         try {
           retryAfter = Read();
+          readFailed = false;
         } catch (winrt::hresult_error const &ex) {
+          if (!readFailed)
+            Wh_Log(L"Audio refresh failed: %08X", unsigned(ex.code().value));
+          readFailed = true;
           {
             std::lock_guard lock(mutex_);
-            snapshot_.error =
-                std::wstring(L"Cannot refresh audio devices: ") + ex.message().c_str();
             snapshot_.applied = applied_;
           }
           if (publish_)
@@ -532,17 +530,11 @@ class Audio final {
       enumerator_->UnregisterEndpointNotificationCallback(observer.get());
       observer = nullptr;
     } catch (winrt::hresult_error const &ex) {
-      {
-        std::lock_guard lock(mutex_);
-        snapshot_.error = std::wstring(L"Core Audio: ") + ex.message().c_str();
-      }
+      Wh_Log(L"Core Audio worker failed: %08X", unsigned(ex.code().value));
       if (publish_)
         publish_();
     } catch (...) {
-      {
-        std::lock_guard lock(mutex_);
-        snapshot_.error = L"Core Audio worker stopped unexpectedly";
-      }
+      Wh_Log(L"Core Audio worker stopped unexpectedly");
       if (publish_)
         publish_();
     }
@@ -616,8 +608,6 @@ public:
         state.master = volumeFeed_->value;
         state.muted = volumeFeed_->muted;
         state.masterAvailable = true;
-        state.masterRevision = volumeFeed_->revision;
-        state.masterNoticeAt = volumeFeed_->noticeAt;
       }
     }
     return state;

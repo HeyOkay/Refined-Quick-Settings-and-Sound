@@ -29,8 +29,7 @@ struct AppRow {
   bool alternateMute = false;
   std::shared_ptr<AnimatedVolume> levelIcon;
   sound::WheelVolume wheel;
-  double last = 50, before = 0, expected = NAN;
-  ULONGLONG verifyAt = 0;
+  double last = 50, before = 0;
   IInspectable model{nullptr};
   bool beforeValid = false;
   ULONGLONG unnamedSince = 0;
@@ -103,8 +102,6 @@ class SoundPage {
   unsigned long long pending_ = 0;
   std::set<void *> appIds_;
   std::set<void *> styledContainers_;
-  std::wstring pendingInputId_;
-  unsigned long long pendingInput_ = 0;
   X::DispatcherTimer gate_{nullptr};
   winrt::event_token gateTick_{};
   ULONGLONG gateStarted_ = 0;
@@ -896,8 +893,7 @@ class SoundPage {
       }
       if (id.empty())
         throw winrt::hresult_error(E_INVALIDARG, L"Clicked microphone has no endpoint ID");
-      pendingInputId_ = id;
-      pendingInput_ = audio_.Send({sound::Action::Input, id});
+      audio_.Send({sound::Action::Input, id});
       input_->flyout.Hide();
     } catch (...) {
       auto error = winrt::to_hresult();
@@ -964,9 +960,6 @@ class SoundPage {
     if (input_->list.SelectedItem() != selected)
       input_->list.SelectedItem(selected);
     input_->button.IsEnabled(!state.input.empty());
-    if (pendingInput_ && state.applied >= pendingInput_) {
-      pendingInput_ = 0;
-    }
   }
   void Mixer(C::TextBlock const &title) {
     auto header = Parent(title).as<C::Panel>();
@@ -1179,7 +1172,6 @@ class SoundPage {
     to_ = expanded_ ? mixerList_.DesiredSize().Height : 0;
     mixerList_.Height(from_);
     start_ = NowMs();
-    animFirst_ = true;
     EnsureAnimation();
     animation_.Start();
     StartAnimationLoop();
@@ -1191,8 +1183,7 @@ class SoundPage {
     return double(c.QuadPart) * 1000. / double(f.QuadPart);
   }
   std::function<void()> animationFrame_;
-  bool animFirst_ = false, renderingOn_ = false;
-  double frameStart_ = NAN;
+  bool renderingOn_ = false;
   winrt::event_token renderingToken_{};
   void StartAnimationLoop() {
     if (renderingOn_)
@@ -1235,10 +1226,6 @@ class SoundPage {
     animationFrame_ = [this] {
       auto t = std::min(1., (NowMs() - start_) / 220.);
       auto eased = PanelEase(t);
-      if (animFirst_) {
-        animFirst_ = false;
-        frameStart_ = frame_ && std::isfinite(frame_.Height()) ? frame_.Height() : wantedHeight_;
-      }
       // The shell may still add/reorder sessions while the list expands:
       // prepare new rows and re-measure the natural target on every tick.
       // A rebuild seen by the timer before LayoutUpdated must still be held.
@@ -1346,7 +1333,6 @@ class SoundPage {
           row->model = RowModel(slider);
           row->last = slider.Value() > 0 ? slider.Value() : 50;
           row->beforeValid = false;
-          row->expected = NAN;
           row->unnamedSince = 0;
         }
         // AppName once per row model (it was read on every pass, dozens of times per
@@ -1392,9 +1378,6 @@ class SoundPage {
                                                               : X::Visibility::Visible);
         journal_.Save(container, X::UIElement::OpacityProperty());
         container.Opacity(unnamed && hideUnnamed_ ? 0 : 1);
-        if (slider && std::isfinite(row->expected) && GetTickCount64() >= row->verifyAt) {
-          row->expected = NAN;
-        }
       }
     AlignRows();
     rowsDirty_ = false;
@@ -1790,7 +1773,7 @@ public:
   void MasterGlyph(float value, bool muted) {
     if (masterAnimation_)
       try {
-        masterAnimation_->Update(value, muted, true, page_);
+        masterAnimation_->Update(value, muted, page_);
         return;
       } catch (...) {
         Wh_Log(L"MasterAnimationError %08X", winrt::to_hresult());
@@ -1859,8 +1842,6 @@ public:
     if (lastAudio.revision) {
       auto c = lastAudio;
       c.applied = s.applied;
-      c.error = s.error;
-      c.masterNoticeAt = 0;
       c.revision = 0;
       return c;
     }
@@ -2230,13 +2211,13 @@ public:
       // Three ticks (~48 ms) with the same labels: provisional selections and new
       // VM row bindings settle before the content is shown.
       if (gateStable_ >= 3 || GetTickCount64() - gateStarted_ >= 400)
-        EndGate(ready);
+        EndGate();
     } catch (...) {
       Wh_Log(L"OpenGateError %08X", winrt::to_hresult());
-      EndGate(false);
+      EndGate();
     }
   }
-  void EndGate(bool ready) {
+  void EndGate() {
     if (gate_)
       gate_.Stop();
     gating_ = false;
@@ -2468,7 +2449,6 @@ public:
     if (opening && !gating_ && heldHeight_ > 0 && std::abs(to_ - from_) >= .25)
       ResizeNative();
     start_ = NowMs();
-    animFirst_ = true;
     EnsureAnimation();
     holdAnimation_ = true;
     animation_.Start();
@@ -2495,7 +2475,6 @@ public:
     if (!rowsTimer_.IsEnabled())
       rowsTimer_.Start();
   }
-  void MarkRowsDirty() { rowsDirty_ = true; }
   // Divider -> SV rail and SV rail -> panel edge: one StepPx each. The divider
   // is a 1 DIP border (one pixel), the SV control 32 DIP (centre at 16).
   void FooterMargins() {
@@ -2805,9 +2784,7 @@ public:
           if (before > 0)
             row->last = before;
           auto next = before > 0 ? 0 : row->last;
-          bool sent = WriteVolume(slider, row->model, next);
-          row->expected = sent ? next : NAN;
-          row->verifyAt = GetTickCount64() + 600;
+          WriteVolume(slider, row->model, next);
         }
       } catch (...) {
         Wh_Log(L"Native mute model: %08X", winrt::to_hresult());

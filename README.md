@@ -1,14 +1,16 @@
-# Refined Quick Settings and Sound
+# Refined Quick Settings, Sound & Separate Tray Icons
 
-[Русский](docs/README.ru.md)
+[Русский](docs/README.ru.md) · [Changelog](docs/CHANGELOG.md)
 
-![Dark theme](docs/assets/preview-lossless.webp?v=01bbd42)
+![Reordering the separate tray icons](docs/assets/preview-tray.webp)
 
-![Light theme](docs/assets/preview-light-lossless.webp)
+![Adjusting volume in Quick Settings and switching to Sound](docs/assets/preview-quick-settings.webp)
 
-This "vanilla+" Windhawk mod reworks the Windows 11 "Quick Settings" and "Volume mixer" panels and makes them fit for daily use. It follows the Windows 11 design language with thin sliders, even row spacing and a smooth frame transition to the Sound page.
+![Collapsing and expanding the volume mixer in Sound](docs/assets/preview-sound.webp)
 
-Everything runs inside the shell's own panels (ShellHost). The system Acrylic, fonts, themes, lists, bindings and animations are kept, and the original layout is restored when the mod is unloaded.
+Choose how Quick Settings and the volume mixer look in Windows 11. Open Sound, Bluetooth devices or available networks with one click, then drag the tray icons into the order you want.
+
+The mod uses the native Windows panels and taskbar, keeps your theme and Acrylic effects, and restores the original layout when disabled.
 
 ## Features
 
@@ -19,34 +21,33 @@ Everything runs inside the shell's own panels (ShellHost). The system Acrylic, f
 - The mod places Night light and Display settings beside the brightness slider. If the native slider cannot be moved, Windows keeps its original row. Night light uses the native quick action when available and opens Night light settings otherwise.
 - On devices with a battery, the battery button moves into the **Settings** row.
 - In HDR mode on an external monitor, the added brightness slider adjusts Windows SDR-content brightness (80–480 nits). It does not change HDR peak brightness. The native built-in-display slider remains preferred when available.
-
-- **Hide the media widget** removes the playback card above Quick Settings. Playback continues in the app. This option is off by default.
-- **Rows of tiles** sets 1–4 rows per page with Windows pagination. If the mod cannot recognize the tile grid layout, Windows uses its default row count.
-- **Tile shape** rounds the outer edges of Quick Settings tiles in **Pills** mode.
+- **Hide the media widget** is on by default. Turn it off to show the playback card above Quick Settings. Playback continues either way.
+- **Rows of tiles** lets you choose 1–4 rows per page. The default is three. Windows keeps its own row count on unsupported layouts.
+- **Tile shape** defaults to **Pills**, with rounded outer edges. Choose **Standard** for the Windows shape.
 
 **Sound**
 
 - The "Sound output" page is now simply "Sound".
 - Change the output and input devices and the spatial sound provider from dropdown lists.
 - Below them is a reworked Volume mixer for the apps. It starts collapsed the first time Sound opens in each ShellHost process and remembers its state on subsequent openings.
-- **Microphone volume** defaults to **Off**. **Auto** adds a volume slider above system volume when the selected microphone has an adjustable level. The button on the left mutes and unmutes the microphone without changing its level.
+- **Microphone volume** defaults to **Auto**. A slider appears above system volume when the selected microphone has an adjustable level. The button on the left mutes and unmutes the microphone without changing its level.
 - **Microphone settings shortcut** shows the volume percentage by default. **Device settings** replaces it with a button for the selected microphone's Windows settings.
 - **Sound settings shortcut** puts the Windows Sound settings button beside system volume by default. **None (Percentage)** shows the volume percentage. **Device settings** opens the selected output device's settings. Both modes move the Sound settings button to the header.
 - **Spatial sound** controls whether the spatial audio menu appears. It is on by default.
-- **Sound field shape** rounds the closed output, input and spatial sound selectors in **Pills** mode.
+- **Sound field shape** defaults to **Pills** for the closed output, input and spatial sound selectors. The menus keep their Windows shape.
 - Volume sliders show the new value when dragged or scrolled. The default wheel step is 2 percentage points.
 - Slider value tooltips use compact native controls with Windows themes and animations.
 - Press a volume number to set that slider to 100. The app icon mutes or restores the app.
-- **Hide from the volume mixer** takes app names or executable names, one per row. Hidden apps keep playing audio.
+- **Hide from the volume mixer** takes app names or executable names, one per row. The list is empty by default. Hidden apps keep playing audio.
 
 **Taskbar**
 
-- **Separate tray buttons** gives Bluetooth, network, volume, battery and Quick Settings their own click targets. Drag a button to reorder the group. Release to save, or press Esc to cancel. Bluetooth and network open the Windows device and network lists. The battery button opens power settings and only appears when Windows shows a battery. Turn the option off to restore the combined button.
+- **Separate tray buttons** is on by default. Click a button to open Sound, Bluetooth devices, available networks or Quick Settings. Click it again to close the panel. On devices with a battery, its button opens power settings. Drag to reorder the buttons, release to save or press Esc to cancel. Turn this option off to restore the combined Windows button.
 - **Quick access to Sound** opens Sound with a click on the taskbar volume icon.
-- **Middle-click to mute** toggles sound from the volume icon and preserves the volume level. Off by default.
+- **Middle-click to mute** is on by default. Middle-click the volume icon to mute or restore sound at the same level.
 - **More sound settings** in the volume icon menu opens the classic Sound Control Panel.
 - **Device Manager** is available in the network and battery icon menus.
-- **Alternative icons** includes the animated volume and wired network icons from the original mod. Each location has its own switch. Switching one off uses the Windows icon there.
+- **Alternative icons** lets you choose icons for each location. Ethernet uses its Windows icon by default. The other alternative icons are enabled.
 
 The interface is available in English, Russian, Spanish, German, Brazilian Portuguese and Simplified Chinese.
 

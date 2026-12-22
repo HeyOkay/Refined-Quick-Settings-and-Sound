@@ -254,7 +254,7 @@ public:
     }
     wake_.notify_all();
   }
-  void Write(HMONITOR monitor, int value, Backend expected = Backend::Ddc) {
+  void Write(HMONITOR monitor, int value, Backend expected) {
     {
       std::lock_guard guard(lock_);
       writeMonitor_ = monitor;

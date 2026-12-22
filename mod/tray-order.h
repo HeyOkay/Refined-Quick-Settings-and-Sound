@@ -9,7 +9,7 @@ namespace native::tray {
 // Keep the battery's position even on a taskbar where it is currently absent.
 enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications, Overflow, Outside };
 enum class PanelPage { Closed, Quick, Bluetooth, Network, Sound, Other };
-enum class PanelAction { Open, Dismiss, SwitchToQuick };
+enum class PanelAction { Open, Dismiss, SwitchToQuick, WaitForQuickHide };
 
 // The shell opens Quick Settings asynchronously after dismissing an L2.
 // A newer tray press can land in the gap between the two windows.
@@ -60,7 +60,9 @@ inline TrayPart ActiveButton(PanelPage page) {
   }
 }
 
-inline PanelAction ActionFor(TrayPart part, PanelPage page) {
+inline PanelAction ActionFor(TrayPart part, PanelPage page, bool reopening = false) {
+  if (reopening && part == TrayPart::Quick && page == PanelPage::Quick)
+    return PanelAction::WaitForQuickHide;
   if (part == TrayPart::Quick && page != PanelPage::Closed && page != PanelPage::Quick)
     return PanelAction::SwitchToQuick;
   if (part != TrayPart::None && part == ActiveButton(page))
@@ -147,7 +149,7 @@ struct SoundLaunch {
 };
 
 using ButtonOrder = std::array<TrayPart, 5>;
-inline constexpr ButtonOrder defaultOrder{TrayPart::Bluetooth, TrayPart::Network, TrayPart::Sound,
+inline constexpr ButtonOrder defaultOrder{TrayPart::Sound, TrayPart::Bluetooth, TrayPart::Network,
                                          TrayPart::Battery, TrayPart::Quick};
 
 inline int EncodeOrder(ButtonOrder const &order) {

@@ -56,14 +56,13 @@ struct Owner {
   bool retired = false;
 };
 struct Thread {
-  bool closed = false;
   std::map<void *, Owner> owners;
   std::vector<std::shared_ptr<Operation>> operations;
 };
 inline std::mutex mutex;
 // As with Runtime, unreachable UI work must not be destroyed on the loader's
 // thread at process shutdown. StopExitWork releases reachable WinRT state on
-// its owning UI thread; the remaining closed records contain no WinRT values.
+// its owning UI thread and removes the corresponding thread record.
 [[clang::no_destroy]] inline std::map<DWORD, Thread> threads;
 // Scalar tombstones can be destroyed on the loader thread; WinRT-owning
 // records are erased on their UI thread instead of retaining empty buffers.
@@ -78,7 +77,7 @@ inline bool Allowed(DWORD thread, void *owner, uint64_t generation) {
   if (closedThreads.contains(thread))
     return false;
   auto it = threads.find(thread);
-  if (it == threads.end() || it->second.closed)
+  if (it == threads.end())
     return false;
   if (!owner)
     return true;
@@ -96,8 +95,6 @@ inline bool Accepts(X::FrameworkElement const &owner) {
   auto it = threads.find(GetCurrentThreadId());
   if (it == threads.end())
     return true;
-  if (it->second.closed)
-    return false;
   auto found = it->second.owners.find(id);
   return found == it->second.owners.end() || !found->second.retired ||
          !found->second.element.get();
@@ -277,8 +274,6 @@ inline void CancelExitWork(X::FrameworkElement const &owner) {
     if (exit_work::closedThreads.contains(GetCurrentThreadId()))
       return;
     auto &thread = exit_work::threads[GetCurrentThreadId()];
-    if (thread.closed)
-      return;
     auto &entry = thread.owners[id];
     entry.element = winrt::make_weak(owner);
     entry.retired = true;
@@ -297,8 +292,6 @@ inline void BeginExitWork(X::FrameworkElement const &owner) {
   if (exit_work::closedThreads.contains(GetCurrentThreadId()))
     return;
   auto &thread = exit_work::threads[GetCurrentThreadId()];
-  if (thread.closed)
-    return;
   // Keep the cancellation marker while the shell still holds the old page.
   // Once its weak reference expires no work can run against that instance.
   std::erase_if(thread.owners, [](auto const &item) {
@@ -314,7 +307,6 @@ inline void StopExitWork() {
     std::lock_guard lock(exit_work::mutex);
     exit_work::closedThreads.insert(GetCurrentThreadId());
     auto &thread = exit_work::threads[GetCurrentThreadId()];
-    thread.closed = true;
     pending.swap(thread.operations);
   }
   for (auto const &work : pending)

@@ -149,7 +149,6 @@ class QuickPage {
   ULONGLONG missingBrightnessSince_ = 0;
   bool nativeBrightnessAvailable_ = false;
   C::Button night_{nullptr}, display_{nullptr};
-  X::FrameworkElement brightnessGlyph_{nullptr};
   C::Slider bright_{nullptr};
   U::AnimatedIcon nightIcon_{nullptr};
   U::IAnimatedIconStatics statics_{nullptr};
@@ -165,9 +164,6 @@ class QuickPage {
   int nightStartPage_ = 0;
   int nightSearchPage_ = 0;
   ULONGLONG nightSearchAfter_ = 0;
-  U::AnimatedVisualPlayer brightPlayer_{nullptr};
-  U::IAnimatedVisualSource2 brightSource_{nullptr};
-  double brightFrom_ = 0, brightTo_ = 1;
   HMONITOR monitor_ = nullptr, requestedMonitor_ = nullptr;
   unsigned seenRevision_ = 0;
   ULONGLONG lastRead_ = 0, lastUser_ = 0;
@@ -190,7 +186,7 @@ class QuickPage {
     return done_.insert({winrt::get_abi(object), tag}).second;
   }
   SliderLook Look() { return {journal_, revoke_, thinSliders_}; }
-  // The volume row's own slider and mute button (QuickVolume).
+  // The custom slider shares the Windows mute button.
   std::unique_ptr<QuickVolume> quickVolume_;
   std::shared_ptr<VolumePulse> volumePulse_;
   ModSettings settings_;
@@ -198,7 +194,7 @@ class QuickPage {
   P::ButtonBase quickMute_{nullptr};
   C::Button quickMixerButton_{nullptr};
   IInspectable originalMixerIcon_{nullptr};
-  std::unique_ptr<QuickSpeaker> quickIcon_;
+  std::unique_ptr<AnimatedVolume> quickIcon_;
   sound::WheelVolume volumeWheel_;
   int quickGlyph_ = -2;
   bool quickSync_ = false, quickAvailable_ = false;
@@ -229,7 +225,7 @@ class QuickPage {
   void QuickGlyph(float value, bool muted, bool presenting = false) {
     if (quickIcon_) {
       try {
-        auto const &visual = quickIcon_->Visual();
+        auto visual = quickIcon_->Isolated();
         if (quickMute_ && quickMute_.Content() != visual) {
           quickMute_.Content(visual);
           presenting = true;
@@ -485,7 +481,7 @@ class QuickPage {
     C::ToolTipService::SetToolTip(b, winrt::box_value(name));
     return b;
   }
-  C::Button ShortcutButton(sound::QuickShortcut action, double iconSize = 0) {
+  C::Button ShortcutButton(sound::QuickShortcut action) {
     using S = sound::QuickShortcut;
     PCWSTR name = nullptr, uri = nullptr;
     wchar_t glyph = 0;
@@ -550,7 +546,7 @@ class QuickPage {
     }
     auto button = IconButton(name);
     button.Margin({4, 0, 4, 0});
-    button.Content(SymbolGlyph(view_, glyph, iconSize > 0 ? iconSize : FittedGlyphSize(view_)));
+    button.Content(SymbolGlyph(view_, glyph, FittedGlyphSize(view_)));
     Keep(button.Click(winrt::auto_revoke, [uri](auto &&, auto &&) {
       ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
     }));
@@ -616,14 +612,6 @@ class QuickPage {
     auto row = Grid(L"40,*,40");
     row.Height(39.2);
     row.Visibility(X::Visibility::Collapsed);
-    try {
-      BrightnessIcon();
-      brightnessGlyph_ = brightPlayer_;
-    } catch (...) {
-      Wh_Log(L"QuickBrightnessPlayerError %08X", winrt::to_hresult());
-      brightnessGlyph_ = SymbolGlyph(view_, 0xe706);
-    }
-    row.Children().Append(brightnessGlyph_);
     bright_ = C::Slider();
     if (auto style = Resource(view_, L"HeaderIconSliderStyle").try_as<X::Style>())
       bright_.Style(style);
@@ -645,7 +633,6 @@ class QuickPage {
       lastUser_ = GetTickCount64();
       brightCache[monitor_] = {value, brightnessBackend_};
       ddc_->Write(monitor_, value, brightnessBackend_);
-      ShowBrightness(value);
     }));
     Keep(bright_.PointerWheelChanged(
         winrt::auto_revoke, [this](auto &&, X::Input::PointerRoutedEventArgs const &args) {
@@ -666,36 +653,6 @@ class QuickPage {
         }));
     brightRow_ = row;
     return row;
-  }
-  // QA_Brightness has two markers, Brightness_at_0 and Brightness_at_100: the
-  // icon is drawn for a level between them (the native slider's player). An
-  // AnimatedVisualPlayer shows it at the slider's level; AnimatedIcon could only
-  // snap to the two ends.
-  void BrightnessIcon() {
-    auto source = NativeSource(L"ControlCenter.QA_Brightness");
-    brightSource_ = source;
-    if (auto markers = source.Markers()) {
-      if (markers.HasKey(L"Brightness_at_0"))
-        brightFrom_ = markers.Lookup(L"Brightness_at_0");
-      if (markers.HasKey(L"Brightness_at_100"))
-        brightTo_ = markers.Lookup(L"Brightness_at_100");
-    }
-    brightPlayer_ = NativeGlyphPlayer(source);
-  }
-  void ShowBrightness(int value) {
-    if (!brightPlayer_)
-      return;
-    try {
-      if (brightSource_) {
-        bool light = view_.ActualTheme() == X::ElementTheme::Light;
-        brightSource_.SetColorProperty(L"Foreground",
-                                       light ? winrt::Windows::UI::Color{0xE4, 0, 0, 0}
-                                             : winrt::Windows::UI::Color{0xFF, 0xFF, 0xFF, 0xFF});
-      }
-      brightPlayer_.SetProgress(brightFrom_ +
-                                (brightTo_ - brightFrom_) * std::clamp(value, 0, 100) / 100.);
-    } catch (...) {
-    }
   }
   // Night light status, read (never written) from the shell's CloudStore state
   // (byte 18: 0x15 on, 0x13 off).
@@ -1092,8 +1049,6 @@ class QuickPage {
       }
       visibleShortcuts_ = std::move(shortcuts);
     }
-    if (brightnessGlyph_)
-      brightnessGlyph_.Visibility(show ? X::Visibility::Collapsed : X::Visibility::Visible);
   }
   void BrightnessName() {
     if (!bright_)
@@ -1107,7 +1062,7 @@ class QuickPage {
       X::Automation::AutomationProperties::SetName(bright_, name);
   }
   bool PanelVisible() { return WindowShown(host_); }
-  void ApplyBright(int value, bool nativeAvailable) {
+  void ApplyBright(int value) {
     ddcBrightness_ = value;
     if (!bright_)
       return;
@@ -1116,8 +1071,6 @@ class QuickPage {
       bright_.Value(value);
       sync_ = false;
     }
-    if (value >= 0 && !nativeAvailable)
-      ShowBrightness(value);
   }
   // Panel monitor: cached value at once, a DDC/CI read on opening and every 3 s
   // while open (not while the user is changing it).
@@ -1135,7 +1088,7 @@ class QuickPage {
       auto cached = brightCache.find(monitor);
       brightnessBackend_ = cached != brightCache.end() ? cached->second.backend : Ddc::Backend::None;
       BrightnessName();
-      ApplyBright(cached != brightCache.end() ? cached->second.value : -1, nativeAvailable);
+      ApplyBright(cached != brightCache.end() ? cached->second.value : -1);
     }
     if (!ddc_)
       return;
@@ -1159,7 +1112,7 @@ class QuickPage {
           Wh_Log(L"Monitor brightness backend %d: error %d", int(r.backend), r.error);
         brightnessError_ = r.error;
         if (now - lastUser_ > 1500 || !r.supported || r.error || modeChanged)
-          ApplyBright(value, nativeAvailable);
+          ApplyBright(value);
       }
     }
   }
@@ -1674,7 +1627,7 @@ class QuickPage {
       return;
     if (settings_.altQuickVolume)
       try {
-        quickIcon_ = std::make_unique<QuickSpeaker>();
+        quickIcon_ = std::make_unique<AnimatedVolume>();
       } catch (...) {
         Wh_Log(L"QuickVolumeIconError %08X", winrt::to_hresult());
       }
@@ -1703,7 +1656,7 @@ class QuickPage {
     quickMute_ = mute;
     quickGlyph_ = -2;
     if (quickIcon_)
-      mute.Content(quickIcon_->Visual());
+      mute.Content(quickIcon_->Isolated());
     Keep(mute.Loaded(winrt::auto_revoke, [this](auto &&, auto &&) {
       try {
         if (!restoring_ && quickIcon_)
@@ -2129,7 +2082,7 @@ class QuickPage {
       dirty_ = true;
     }
   }
-  void Ensure(bool opening = false) {
+  void Ensure(bool opening) {
     if (restoring_ || !view_ || std::exchange(arranging_, true))
       return;
     // Updating the native page extent can synchronously raise LayoutUpdated.
@@ -2330,8 +2283,8 @@ public:
       quickGlyph_ = -2;
       if (next.altQuickVolume)
         try {
-          quickIcon_ = std::make_unique<QuickSpeaker>();
-          quickMute_.Content(quickIcon_->Visual());
+          quickIcon_ = std::make_unique<AnimatedVolume>();
+          quickMute_.Content(quickIcon_->Isolated());
         } catch (...) {
           quickIcon_.reset();
           Wh_Log(L"QuickVolumeIconError %08X", winrt::to_hresult());
@@ -2364,10 +2317,7 @@ public:
     } catch (...) {
       Wh_Log(L"QuickNightPagerRestoreError %08X", winrt::to_hresult());
     }
-    if (quickVolume_) {
-      quickVolume_->Close();
-      quickVolume_.reset();
-    }
+    quickVolume_.reset();
     quickSlider_ = nullptr;
     quickMute_ = nullptr;
     quickIcon_ = nullptr;

@@ -164,6 +164,7 @@ inline HMODULE WINAPI HostLoaded(LPCWSTR path, HANDLE file, DWORD flags) {
 // site borrows the first icon for a given system image list entry. Other
 // callers (including future builds which may free their icons) own copies.
 namespace mixer_icons {
+inline HMODULE storage = nullptr;
 inline decltype(&SHGetFileInfoW) original = nullptr;
 inline std::mutex mutex;
 inline std::map<std::pair<DWORD_PTR, int>, HICON> icons;
@@ -212,6 +213,20 @@ inline DWORD_PTR WINAPI FileInfo(LPCWSTR path, DWORD attributes, SHFILEINFOW *in
     }
   return result;
 }
+// On a fresh ShellHost the mod can start before Windows.Storage is mapped.
+// AudioHandlers imports the shellfolders API set, bypassing the Shell32
+// wrapper. Keep the actual target loaded until Windhawk removes the hook.
+inline void Install() {
+  storage = LoadLibraryExW(L"windows.storage.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!storage) {
+    Wh_Log(L"Mixer icon cache unavailable: Windows.Storage error %u", GetLastError());
+    return;
+  }
+  auto fileInfo = reinterpret_cast<decltype(&SHGetFileInfoW)>(
+      GetProcAddress(storage, "SHGetFileInfoW"));
+  if (!fileInfo || !WindhawkUtils::SetFunctionHook(fileInfo, FileInfo, &original))
+    Wh_Log(L"Mixer icon cache unavailable: SHGetFileInfoW hook failed");
+}
 } // namespace mixer_icons
 
 inline bool InitializeHost() {
@@ -220,15 +235,13 @@ inline bool InitializeHost() {
       kernel ? reinterpret_cast<HostLoad>(GetProcAddress(kernel, "LoadLibraryExW")) : nullptr;
   if (!load || !WindhawkUtils::SetFunctionHook(load, HostLoaded, &originalHostLoad))
     return false;
-  // The shellfolders API set used by AudioHandlers resolves directly to
-  // Windows.Storage, bypassing the Shell32 wrapper.
-  if (auto storage = GetModuleHandleW(L"windows.storage.dll"))
-    if (auto fileInfo = reinterpret_cast<decltype(&SHGetFileInfoW)>(
-            GetProcAddress(storage, "SHGetFileInfoW")))
-      WindhawkUtils::SetFunctionHook(fileInfo, mixer_icons::FileInfo, &mixer_icons::original);
-  if (auto controlCenter = GetModuleHandleW(L"ControlCenter.dll"))
-    return HookControlCenter(controlCenter, false);
-  Wh_Log(L"Waiting for ControlCenter.dll to be loaded by the shell");
+  if (auto controlCenter = GetModuleHandleW(L"ControlCenter.dll")) {
+    if (!HookControlCenter(controlCenter, false))
+      return false;
+  } else {
+    Wh_Log(L"Waiting for ControlCenter.dll to be loaded by the shell");
+  }
+  mixer_icons::Install();
   return true;
 }
 inline void AfterHostInit() {
@@ -239,13 +252,11 @@ inline void AfterHostInit() {
 }
 inline void StopHost() {
   {
-    std::lock_guard installLock(discoveryInstallMutex);
-    // Finish any symbol installation before the module can be unloaded.
-  }
-  {
     std::lock_guard lock(discoveryMutex);
     // stopping is already set by Wh_ModUninit; wait only for runtime creation.
   }
   StopBridge();
+  if (auto storage = std::exchange(mixer_icons::storage, nullptr))
+    FreeLibrary(storage);
 }
 } // namespace native

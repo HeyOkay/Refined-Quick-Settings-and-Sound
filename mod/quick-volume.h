@@ -4,11 +4,8 @@
 #include <endpointvolume.h>
 #include "model.h"
 namespace native {
-// System volume of the Quick Settings row, with the logic of SV on the Sound
-// page: the slider is the mod's own and writes go straight to the default
-// render endpoint (the role the Sound page uses), with the same mute rule
-// (sound::SavedVolume: mute = level 0, unmute = last level). The shell's own
-// slider updates the level through its pipeline and lags behind the pointer.
+// The Quick Settings slider writes directly to the default render endpoint.
+// Windows handles the original mute button. Dragging the slider to zero also mutes.
 // Changes made elsewhere arrive through the endpoint's volume callback (the
 // values come with it, no re-read); a default-device change re-opens the
 // endpoint. Core Audio callbacks store plain values and post an integer window
@@ -85,14 +82,11 @@ class QuickVolume {
   winrt::com_ptr<VolumeNotify> volumeNotify_;
   winrt::com_ptr<DeviceNotify> deviceNotify_;
   bool deviceRegistered_ = false;
-  std::map<std::wstring, sound::SavedVolume> saved_;
-  std::wstring id_;
   int mutedSet_ = -1;
   void CloseEndpoint() {
     if (volume_ && volumeNotify_)
       volume_->UnregisterControlChangeNotify(volumeNotify_.get());
     volume_ = nullptr;
-    id_.clear();
     mutedSet_ = -1;
   }
   void OpenEndpoint() {
@@ -102,11 +96,6 @@ class QuickVolume {
     winrt::com_ptr<IMMDevice> device;
     if (FAILED(enumerator_->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put())))
       return;
-    LPWSTR id = nullptr;
-    if (SUCCEEDED(device->GetId(&id)) && id) {
-      id_ = id;
-      CoTaskMemFree(id);
-    }
     if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr,
                                 volume_.put_void()))) {
       volume_ = nullptr;
@@ -122,20 +111,19 @@ public:
   QuickVolume &operator=(QuickVolume const &) = delete;
   // On the UI thread. `changed(value,muted)` runs there after any change of the
   // endpoint's level or mute; `reopened` after the default device changed.
-  bool Open(std::shared_ptr<VolumePulse> pulse, std::function<void(float, bool)> changed,
+  void Open(std::shared_ptr<VolumePulse> pulse, std::function<void(float, bool)> changed,
             std::function<void()> reopened) {
     SetPulse(std::move(pulse));
     changed_ = std::move(changed);
     reopened_ = std::move(reopened);
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
                                 __uuidof(IMMDeviceEnumerator), enumerator_.put_void())))
-      return false;
+      return;
     volumeNotify_ = winrt::make_self<VolumeNotify>(state_);
     deviceNotify_ = winrt::make_self<DeviceNotify>(state_);
     deviceRegistered_ =
         SUCCEEDED(enumerator_->RegisterEndpointNotificationCallback(deviceNotify_.get()));
     OpenEndpoint();
-    return bool(volume_);
   }
   // Called on the UI thread after Runtime has installed its window subclass.
   void SetPulse(std::shared_ptr<VolumePulse> pulse) {
@@ -166,7 +154,6 @@ public:
         reopened_();
     } else if (volume) {
       mutedSet_ = muted ? 1 : 0;
-      saved_[id_].Observe(value, muted);
       if (changed_)
         changed_(value, muted);
     }
@@ -201,7 +188,6 @@ public:
       return false;
     muted = m;
     mutedSet_ = m ? 1 : 0;
-    saved_[id_].Observe(value, muted);
     return true;
   }
   // As SV (sound::Audio::Execute): level from the slider, muted exactly at 0. The
@@ -216,21 +202,6 @@ public:
       volume_->SetMute(muted, nullptr);
       mutedSet_ = muted;
     }
-    saved_[id_].Observe(value, muted);
-  }
-  void ToggleMute() {
-    if (!volume_)
-      return;
-    float before = 0;
-    BOOL muted = FALSE;
-    if (FAILED(volume_->GetMasterVolumeLevelScalar(&before)) || FAILED(volume_->GetMute(&muted)))
-      return;
-    auto &saved = saved_[id_];
-    saved.Observe(before, muted);
-    auto value = saved.Toggle(before, muted);
-    volume_->SetMasterVolumeLevelScalar(value, nullptr);
-    volume_->SetMute(value <= 0, nullptr);
-    mutedSet_ = value <= 0 ? 1 : 0;
   }
 };
 } // namespace native

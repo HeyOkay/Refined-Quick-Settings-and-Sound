@@ -103,18 +103,25 @@ struct PendingQuick {
   QuickReopen reopen;
 };
 inline thread_local PendingQuick pendingQuick;
+inline void CancelPendingQuick() { pendingQuick = {}; }
 inline void RequestTraySelection(HWND taskbar, TrayPart part);
 
-inline bool ClickTrayPart(HWND taskbar, TrayPart part) {
-  pendingQuick = {};
+inline bool ClickTrayPart(HWND taskbar, TrayPart part, bool reopening = false) {
+  CancelPendingQuick();
   if (stopping)
     return false;
   auto current = CurrentPanel(taskbar);
-  auto action = ActionFor(part, current.page);
+  auto action = ActionFor(part, current.page, reopening);
   // Includes keyboard activation and presses forwarded from the input switcher.
   RequestTraySelection(taskbar, part);
   if (action == PanelAction::Open)
     return ActivateTrayPart(part);
+  if (action == PanelAction::WaitForQuickHide) {
+    // During a cold opening the outgoing root can outlive two full clicks.
+    // Toggling it again before the hide event loses the last activation.
+    pendingQuick = {taskbar, current.window, GetTickCount64() + 450, {}};
+    return true;
+  }
   if (action == PanelAction::SwitchToQuick)
     pendingQuick = {taskbar, current.window, GetTickCount64() + 1200, {}};
   if (ActivateTrayPart(TrayPart::Quick))
@@ -348,7 +355,7 @@ class SplitTray {
         auto strip = weak.lock();
         if (!strip || stopping || strip->SuppressClick())
           return;
-        ClickTrayPart(strip->Taskbar(), part);
+        ClickTrayPart(strip->Taskbar(), part, strip->ReopeningQuick());
       } catch (...) {
         Wh_Log(L"Tray shortcut activation: %08X", winrt::to_hresult());
       }

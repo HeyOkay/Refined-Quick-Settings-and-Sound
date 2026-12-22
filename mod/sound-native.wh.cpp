@@ -1,12 +1,12 @@
 // ==WindhawkMod==
 // @id refined-quick-settings-and-sound
-// @name Refined Quick Settings and Sound
-// @description More options for Quick Settings and direct access to sound settings
-// @description:ru-RU Дополнительные параметры панели «Быстрые настройки» и открытие раздела «Звук» одним нажатием
-// @description:es-ES Más opciones para la configuración rápida y acceso directo a los ajustes de sonido
-// @description:de-DE Mehr Optionen für die Schnelleinstellungen und direkter Zugriff auf die Soundeinstellungen
-// @description:pt-BR Mais opções para as configurações rápidas e acesso direto aos ajustes de som
-// @description:zh-CN 快速设置面板的更多选项，快速打开声音设置
+// @name Refined Quick Settings, Sound & Separate Tray Icons
+// @description Customize Quick Settings and the volume mixer. Open Sound, Bluetooth and networks from separate, reorderable tray icons.
+// @description:ru-RU Открывайте «Звук», Bluetooth и список сетей отдельными кнопками в трее. Меняйте их порядок, вид быстрых настроек и микшера громкости.
+// @description:es-ES Personaliza la configuración rápida y el mezclador de volumen. Abre Sonido, Bluetooth y las redes desde iconos independientes que puedes reordenar.
+// @description:de-DE Passe Schnelleinstellungen und Lautstärkemixer an. Öffne Sound, Bluetooth und Netzwerke über separate, frei anordenbare Symbole im Infobereich.
+// @description:pt-BR Personalize as configurações rápidas e o mixer de volume. Abra Som, Bluetooth e redes pelos ícones separados que você pode reorganizar na bandeja do sistema.
+// @description:zh-CN 自定义快速设置和音量混合器。通过独立的系统托盘图标打开声音、蓝牙和网络列表，拖动图标即可调整顺序。
 // @version 1.0.0
 // @author HeyOkay
 // @github https://github.com/HeyOkay
@@ -24,18 +24,17 @@
 // Upstream: https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound
 // ==WindhawkModReadme==
 /*
-# Refined Quick Settings and Sound
+# Refined Quick Settings, Sound & Separate Tray Icons
 
-![Quick Settings and Sound preview](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-lossless.webp)
+![Reordering the separate tray icons](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-tray.webp)
 
-This "vanilla+" Windhawk mod reworks the Windows 11 "Quick Settings" and
-"Volume mixer" panels and makes them fit for daily use. It follows the
-Windows 11 design language with thin sliders, even row spacing and a smooth
-frame transition to the Sound page.
+![Adjusting volume in Quick Settings and switching to Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-quick-settings.webp)
 
-Everything runs inside the shell's own panels (ShellHost). The system Acrylic,
-fonts, themes, lists, bindings and animations are kept, and the original layout
-is restored when the mod is unloaded.
+![Collapsing and expanding the volume mixer in Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-sound.webp)
+
+Choose how Quick Settings and the volume mixer look in Windows 11. Open Sound, Bluetooth devices or available networks with one click, then drag the tray icons into the order you want.
+
+The mod uses the native Windows panels and taskbar, keeps your theme and Acrylic effects, and restores the original layout when disabled.
 
 ## Features
 
@@ -46,10 +45,9 @@ is restored when the mod is unloaded.
 - The mod places Night light and Display settings beside the brightness slider. If the native slider cannot be moved, Windows keeps its original row. Night light uses the native quick action when available and opens Night light settings otherwise.
 - On devices with a battery, the battery button moves into the **Settings** row.
 - In HDR mode on an external monitor, the added brightness slider adjusts Windows SDR-content brightness (80–480 nits). It does not change HDR peak brightness. The native built-in-display slider remains preferred when available.
-
-- **Hide the media widget** removes the playback card above Quick Settings. Playback continues in the app. This option is off by default.
-- **Rows of tiles** sets 1–4 rows per page with Windows pagination. If the mod cannot recognize the tile grid layout, Windows uses its default row count.
-- **Tile shape** rounds the outer edges of Quick Settings tiles in **Pills** mode.
+- **Hide the media widget** is on by default. Turn it off to show the playback card above Quick Settings. Playback continues either way.
+- **Rows of tiles** lets you choose 1–4 rows per page. The default is three. Windows keeps its own row count on unsupported layouts.
+- **Tile shape** defaults to **Pills**, with rounded outer edges. Choose **Standard** for the Windows shape.
 
 **Sound**
 
@@ -57,24 +55,24 @@ is restored when the mod is unloaded.
 - Change the output and input devices and the spatial sound provider from
   dropdown lists.
 - Below them is a reworked Volume mixer for the apps. It starts collapsed the first time Sound opens in each ShellHost process and remembers its state on subsequent openings.
-- **Microphone volume** defaults to **Off**. **Auto** adds a volume slider above system volume when the selected microphone has an adjustable level. The button on the left mutes and unmutes the microphone without changing its level.
+- **Microphone volume** defaults to **Auto**. A slider appears above system volume when the selected microphone has an adjustable level. The button on the left mutes and unmutes the microphone without changing its level.
 - **Microphone settings shortcut** shows the volume percentage by default. **Device settings** replaces it with a button for the selected microphone's Windows settings.
 - **Sound settings shortcut** puts the Windows Sound settings button beside system volume by default. **None (Percentage)** shows the volume percentage. **Device settings** opens the selected output device's settings. Both modes move the Sound settings button to the header.
 - Turn off **Spatial sound** to hide the mode selector.
-- **Sound field shape** rounds the closed output, input and spatial sound selectors in **Pills** mode.
+- **Sound field shape** defaults to **Pills** for the closed output, input and spatial sound selectors. The menus keep their Windows shape.
 - Volume sliders show the new value when dragged or scrolled. The default wheel step is 2 percentage points.
 - Slider value tooltips use compact native controls with Windows themes and animations.
 - Press a volume number to set that slider to 100. The app icon mutes or restores the app.
-- **Hide from the volume mixer** takes app names or executable names, one per row. Hidden apps keep playing audio.
+- **Hide from the volume mixer** takes app names or executable names, one per row. The list is empty by default. Hidden apps keep playing audio.
 
 **Taskbar**
 
-- **Separate tray buttons** gives Bluetooth, network, volume, battery and Quick Settings their own click targets. Drag a button to reorder the group. Release to save, or press Esc to cancel. Bluetooth and network open the Windows device and network lists. The battery button opens power settings and only appears when Windows shows a battery. Turn the option off to restore the combined button.
+- **Separate tray buttons** is on by default. Click a button to open Sound, Bluetooth devices, available networks or Quick Settings. Click it again to close the panel. On devices with a battery, its button opens power settings. Drag to reorder the buttons, release to save or press Esc to cancel. Turn this option off to restore the combined Windows button.
 - **Quick access to Sound** opens Sound with a click on the taskbar volume icon.
-- **Middle-click to mute** toggles sound from the volume icon and preserves the volume level. Off by default.
+- **Middle-click to mute** is on by default. Middle-click the volume icon to mute or restore sound at the same level.
 - **More sound settings** in the volume icon menu opens the classic Sound Control Panel.
 - Device Manager is available in the network and battery icon menus.
-- **Alternative icons** includes the animated volume and wired network icons from the original mod. Each location has its own switch. Switching one off uses the Windows icon there.
+- **Alternative icons** lets you choose icons for each location. Ethernet uses its Windows icon by default. The other alternative icons are enabled.
 
 The interface is available in English, Russian, Spanish, German, Brazilian Portuguese and Simplified Chinese.
 
@@ -112,25 +110,25 @@ in this source file.
 
 ## Links
 
-- [Refined Quick Settings and Sound on GitHub](https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound)
+- [Refined Quick Settings, Sound & Separate Tray Icons on GitHub](https://github.com/HeyOkay/Refined-Quick-Settings-and-Sound)
 */
 // ==/WindhawkModReadme==
 // ==WindhawkModSettings==
 /*
 - taskbar:
-  - separateButtons: false
+  - separateButtons: true
     $name: Separate tray buttons
     $name:ru-RU: Раздельные кнопки в трее
     $name:es-ES: Botones separados en la bandeja del sistema
     $name:de-DE: Separate Schaltflächen im Infobereich
     $name:pt-BR: Botões separados na bandeja do sistema
     $name:zh-CN: 分离系统托盘按钮
-    $description: "Bluetooth, network, sound, battery (when available) and Quick Settings"
-    $description:ru-RU: "Bluetooth, сеть, звук, батарея (при наличии) и быстрые настройки"
-    $description:es-ES: "Bluetooth, red, sonido, batería (si está disponible) y configuración rápida"
-    $description:de-DE: "Bluetooth, Netzwerk, Sound, Akku (falls vorhanden) und Schnelleinstellungen"
-    $description:pt-BR: "Bluetooth, rede, som, bateria (quando disponível) e configurações rápidas"
-    $description:zh-CN: "蓝牙、网络、声音、电池（如果有）和快速设置"
+    $description: "Sound, Bluetooth, network, battery (when available) and Quick Settings"
+    $description:ru-RU: "Звук, Bluetooth, сеть, батарея (при наличии) и быстрые настройки"
+    $description:es-ES: "Sonido, Bluetooth, red, batería (si está disponible) y configuración rápida"
+    $description:de-DE: "Sound, Bluetooth, Netzwerk, Akku (falls vorhanden) und Schnelleinstellungen"
+    $description:pt-BR: "Som, Bluetooth, rede, bateria (quando disponível) e configurações rápidas"
+    $description:zh-CN: "声音、蓝牙、网络、电池（如果有）和快速设置"
   - openSoundFromVolumeIcon: true
     $name: "Quick access to Sound"
     $name:ru-RU: "Быстрый доступ к настройкам звука"
@@ -144,7 +142,7 @@ in this source file.
     $description:de-DE: "Öffnet das Soundfenster über das Lautstärkesymbol in der Taskleiste"
     $description:pt-BR: "Abre o painel Som pelo ícone de volume da barra de tarefas"
     $description:zh-CN: "单击任务栏上的音量图标可直接打开“声音”面板"
-  - middleClickMute: false
+  - middleClickMute: true
     $name: "Middle-click to mute"
     $name:ru-RU: "Выключение звука средним кликом"
     $name:es-ES: "Silenciar con el botón central"
@@ -177,7 +175,7 @@ in this source file.
     $description:de-DE: Lautstärkeänderung pro Mausradraste, von 1 bis 100 Prozentpunkten
     $description:pt-BR: Variação do volume por passo da roda do mouse, de 1 a 100 pontos percentuais
     $description:zh-CN: 鼠标滚轮每滚动一格时的音量变化，范围为 1 到 100 个百分点
-  - microphoneVolumeMode: disabled
+  - microphoneVolumeMode: auto
     $name: Microphone volume
     $name:ru-RU: Громкость микрофона
     $name:es-ES: Volumen del micrófono
@@ -307,7 +305,7 @@ in this source file.
     $options:zh-CN:
     - enabled: 开启
     - disabled: 关闭
-  - selectorShape: default
+  - selectorShape: pills
     $name: Sound field shape
     $name:ru-RU: Форма полей устройств
     $name:es-ES: Forma de los selectores
@@ -321,13 +319,13 @@ in this source file.
     $description:pt-BR: No modo Cápsulas, os seletores fechados de saída, entrada e som espacial ficam arredondados no painel Som
     $description:zh-CN: 选择胶囊形后，声音面板中的输出、输入和空间音效选择框在关闭时呈胶囊形
     $options:
-    - default: Default
+    - default: Standard
     - pills: Pills
     $options:ru-RU:
-    - default: По умолчанию
+    - default: Стандартная
     - pills: Капсулы
     $options:es-ES:
-    - default: Predeterminada
+    - default: Estándar
     - pills: Cápsulas
     $options:de-DE:
     - default: Standard
@@ -336,7 +334,7 @@ in this source file.
     - default: Padrão
     - pills: Cápsulas
     $options:zh-CN:
-    - default: 默认
+    - default: 标准
     - pills: 胶囊形
   - hiddenApplications: [""]
     $name: "Hide from the volume mixer"
@@ -389,14 +387,14 @@ in this source file.
     $options:zh-CN:
     - auto: 自动
     - disabled: 禁用
-  - hideMediaWidget: false
+  - hideMediaWidget: true
     $name: Hide the media widget
     $name:ru-RU: Скрывать медиавиджет
     $name:es-ES: Ocultar el widget multimedia
     $name:de-DE: Medienwidget ausblenden
     $name:pt-BR: Ocultar o widget de mídia
     $name:zh-CN: 隐藏媒体小组件
-  - tileRows: "2"
+  - tileRows: "3"
     $name: Rows of tiles
     $name:ru-RU: Строки плиток
     $name:es-ES: Filas de mosaicos
@@ -414,7 +412,7 @@ in this source file.
     - "2": "2"
     - "3": "3"
     - "4": "4"
-  - tileShape: default
+  - tileShape: pills
     $name: Tile shape
     $name:ru-RU: Форма плиток
     $name:es-ES: Forma de los mosaicos
@@ -428,13 +426,13 @@ in this source file.
     $description:pt-BR: No modo Cápsulas, as bordas externas dos blocos das Configurações rápidas ficam arredondadas
     $description:zh-CN: 选择胶囊形后，快速设置磁贴的外侧边缘会变圆
     $options:
-    - default: Default
+    - default: Standard
     - pills: Pills
     $options:ru-RU:
-    - default: По умолчанию
+    - default: Стандартная
     - pills: Капсулы
     $options:es-ES:
-    - default: Predeterminada
+    - default: Estándar
     - pills: Cápsulas
     $options:de-DE:
     - default: Standard
@@ -443,7 +441,7 @@ in this source file.
     - default: Padrão
     - pills: Cápsulas
     $options:zh-CN:
-    - default: 默认
+    - default: 标准
     - pills: 胶囊形
   - additionalShortcuts:
     - shortcut2: none
@@ -790,7 +788,7 @@ in this source file.
     $name:pt-BR: "Alto-falante"
     $name:zh-CN: "扬声器"
   - ethernet:
-    - taskbar: true
+    - taskbar: false
       $name: "Taskbar"
       $name:ru-RU: "Панель задач"
       $name:es-ES: "Barra de tareas"
@@ -871,8 +869,13 @@ void Wh_ModAfterInit() {
 }
 void Wh_ModBeforeUninit() {
   native::stopping = true;
-  // Late UI-thread hook installation must finish before Windhawk removes hooks.
-  std::lock_guard lock(native::slider_tooltip::installMutex);
+  // Windhawk removes hooks after this callback. Drain late installers here,
+  // while hook registration and Wh_ApplyHookOperations are still valid.
+  if (native::explorer) {
+    std::scoped_lock lock(native::tray::trayInstallMutex, native::tray::menuInstallMutex);
+  } else {
+    std::scoped_lock lock(native::discoveryInstallMutex, native::slider_tooltip::installMutex);
+  }
 }
 void Wh_ModUninit() {
   native::stopping = true;
