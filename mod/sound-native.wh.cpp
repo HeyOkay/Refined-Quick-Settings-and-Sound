@@ -26,7 +26,7 @@
 /*
 # Refined Quick Settings, Sound & Separate Tray Icons
 
-![Quick Settings, the Sound mixer and drag-and-drop tray icons](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-1.0.0.webp)
+![Quick Settings, the Sound mixer and drag-and-drop tray icons](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-1.0.0-hq.webp)
 
 Choose how Quick Settings and the volume mixer look in Windows 11.
 Open Sound, Bluetooth devices or available networks with one click,
