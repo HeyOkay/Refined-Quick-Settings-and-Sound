@@ -25,9 +25,9 @@ inline std::map<UINT_PTR, std::shared_ptr<Job>> jobs;
 inline std::atomic<UINT_PTR> nextJob{0};
 inline UINT dispatchMessage = RegisterWindowMessageW(L"Windhawk.SoundPanel.ThreadDispatch.1");
 inline LRESULT CALLBACK DispatchHook(int code, WPARAM w, LPARAM l) {
-  if (code >= 0) {
-    auto message = reinterpret_cast<CWPSTRUCT *>(l);
-    if (message->message == dispatchMessage) {
+  auto message = reinterpret_cast<CWPSTRUCT *>(l);
+  if (code >= 0 && message->message == dispatchMessage) {
+    try {
       std::shared_ptr<Job> job;
       {
         std::lock_guard lock(jobsMutex);
@@ -36,11 +36,11 @@ inline LRESULT CALLBACK DispatchHook(int code, WPARAM w, LPARAM l) {
           job = it->second;
       }
       if (job)
-        try {
-          job->call();
-        } catch (winrt::hresult_error const &ex) {
-          Wh_Log(L"Tray UI error 0x%08X", ex.code().value);
-        }
+        job->call();
+    } catch (winrt::hresult_error const &ex) {
+      Wh_Log(L"Tray UI error 0x%08X", ex.code().value);
+    } catch (...) {
+      Wh_Log(L"Tray UI dispatch failed");
     }
   }
   return CallNextHookEx(nullptr, code, w, l);
@@ -219,6 +219,7 @@ struct Record {
   std::vector<std::function<void()>> glyphRevoke;
   bool separateSpeaker = false;
   unsigned attempts = 0;
+  unsigned ownerRetries = 0;
   bool attached = false, refreshing = false, glyphScanPending = true, leafWatchesFailed = false;
   std::map<void *, LeafWatch> watchedLeaves;
   int kind = 0, netState = 0; // kind: 1 volume, 2 network
@@ -1116,15 +1117,47 @@ inline void RefreshSettings() {
         }
     });
 }
+inline HWND IconTaskbar(X::FrameworkElement const &icon, bool mouse) {
+  auto root = icon.XamlRoot();
+  POINT cursor{};
+  bool haveCursor = mouse && GetCursorPos(&cursor);
+  return TaskbarForIcon(
+      Taskbars(),
+      [](HWND bar) { return GetWindowThreadProcessId(bar, nullptr) == GetCurrentThreadId(); },
+      [&](HWND bar) { return root && Root(bar) == root; },
+      [&](HWND bar) {
+        RECT bounds{};
+        return haveCursor && GetWindowRect(bar, &bounds) && PtInRect(&bounds, cursor);
+      });
+}
+
+// IconView's constructor runs before the icon belongs to a XAML tree. Resolve
+// the owner on every load, including when Explorer moves an icon to a new root.
+inline void BindTaskbar(std::shared_ptr<Record> const &record, X::FrameworkElement const &icon) {
+  auto bar = IconTaskbar(icon, false);
+  if (bar && !EnsurePulse(bar))
+    bar = nullptr;
+  {
+    std::lock_guard lock(recordsMutex);
+    record->taskbar = bar;
+  }
+  if (bar && !updatingButtons && TrayPartOf(icon) == TrayPart::Combined &&
+      SettingsSnapshot().separateTrayButtons)
+    PostMessageW(bar, trayButtonsMessage, 0, 0);
+}
 inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
   if (!element || stopping)
     return;
-  EnsurePulse(taskbar);
+  if (taskbar)
+    EnsurePulse(taskbar);
   {
     std::lock_guard lock(recordsMutex);
     for (auto const &r : Records())
-      if (r->thread == GetCurrentThreadId() && r->icon.get() == element)
+      if (r->thread == GetCurrentThreadId() && r->icon.get() == element) {
+        if (taskbar)
+          r->taskbar = taskbar;
         return;
+      }
   }
   auto record = std::make_shared<Record>();
   record->thread = GetCurrentThreadId();
@@ -1133,15 +1166,18 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
   record->icon = winrt::make_weak(element);
   std::weak_ptr<Record> weak = record;
   record->loaded = element.Loaded([weak](auto &&, auto &&) {
-    if (auto r = weak.lock())
+    if (auto r = weak.lock(); r && !stopping)
       try {
+        auto icon = r->icon.get();
+        if (!icon)
+          return;
         r->attempts = 0;
+        BindTaskbar(r, icon);
+        // A newly connected display's taskbar host may still be initializing.
+        r->ownerRetries = r->taskbar ? 0 : 3;
         Refresh(r);
-        if (!updatingButtons && SettingsSnapshot().separateTrayButtons &&
-            TrayPartOf(r->icon.get()) == TrayPart::Combined)
-          PostMessageW(r->taskbar, trayButtonsMessage, 0, 0);
-        if ((r->watchedLeaves.empty() || r->leafWatchesFailed) &&
-            (r->attached || InControlCenter(r->icon.get())))
+        if ((!r->taskbar || r->watchedLeaves.empty() || r->leafWatchesFailed) &&
+            (r->attached || InControlCenter(icon)))
           r->timer.Start();
       } catch (...) {
         Wh_Log(L"Volume icon attach failed");
@@ -1158,9 +1194,18 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
   record->timer = X::DispatcherTimer();
   record->timer.Interval(std::chrono::milliseconds(300));
   record->tick = record->timer.Tick([weak](auto &&, auto &&) {
-    if (auto r = weak.lock())
+    if (auto r = weak.lock(); r && !stopping)
       try {
+        if (!r->taskbar && r->ownerRetries) {
+          --r->ownerRetries;
+          if (auto icon = r->icon.get(); icon && icon.IsLoaded())
+            BindTaskbar(r, icon);
+          else
+            r->ownerRetries = 0;
+        }
         Refresh(r);
+        if (!r->taskbar && r->ownerRetries)
+          r->timer.Start();
       } catch (...) {
         Wh_Log(L"TrayAnimationError %08X", winrt::to_hresult());
         r->timer.Stop();
@@ -1171,6 +1216,8 @@ inline void Observe(X::FrameworkElement const &element, HWND taskbar) {
     std::lock_guard lock(recordsMutex);
     Records().push_back(record);
   }
+  if (!taskbar)
+    return;
   Refresh(record);
   if ((record->watchedLeaves.empty() || record->leafWatchesFailed) &&
       (record->attached || InControlCenter(element)))
@@ -1210,14 +1257,11 @@ inline void *WINAPI Constructed(void *self) {
       X::FrameworkElement element{nullptr};
       (*address)->QueryInterface(winrt::guid_of<X::FrameworkElement>(), winrt::put_abi(element));
       if (element) {
-        HWND taskbar = nullptr;
-        for (auto window : Taskbars())
-          if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId()) {
-            taskbar = window;
-            break;
-          }
-        if (taskbar)
-          Observe(element, taskbar);
+        auto bars = Taskbars();
+        if (std::any_of(bars.begin(), bars.end(), [](HWND bar) {
+              return GetWindowThreadProcessId(bar, nullptr) == GetCurrentThreadId();
+            }))
+          Observe(element, nullptr);
       }
     }
   } catch (...) {
@@ -1300,25 +1344,6 @@ inline bool SoundPageShown(HMONITOR monitor) {
       return true;
   return false;
 }
-inline HWND IconTaskbar(X::FrameworkElement const &icon, bool mouse) {
-  auto root = icon.XamlRoot();
-  POINT cursor{};
-  bool haveCursor = mouse && GetCursorPos(&cursor);
-  HWND only = nullptr, underCursor = nullptr;
-  bool multiple = false;
-  for (auto taskbar : Taskbars()) {
-    if (GetWindowThreadProcessId(taskbar, nullptr) != GetCurrentThreadId())
-      continue;
-    if (root && Root(taskbar) == root)
-      return taskbar;
-    RECT bounds{};
-    if (haveCursor && GetWindowRect(taskbar, &bounds) && PtInRect(&bounds, cursor))
-      underCursor = taskbar;
-    multiple |= only != nullptr;
-    only = taskbar;
-  }
-  return multiple ? underCursor : only;
-}
 inline bool AwaitSoundPage(SoundTap tap) {
   if (!soundShownMessage || !EnsurePulse(tap.taskbar) ||
       !SetPropW(tap.taskbar, soundRequestProperty, reinterpret_cast<HANDLE>(tap.token)))
@@ -1355,10 +1380,10 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
   auto &args = *static_cast<X::Input::TappedRoutedEventArgs *>(argsSlot);
   CancelLanguageTap();
   CancelSoundTap();
-  auto settings = SettingsSnapshot();
-  if (!stopping && (settings.quickSoundAccess || settings.trayMiddleClickMute ||
-                    settings.separateTrayButtons))
-    try {
+  try {
+    auto settings = SettingsSnapshot();
+    if (!stopping && (settings.quickSoundAccess || settings.trayMiddleClickMute ||
+                      settings.separateTrayButtons)) {
       // Intercept the shell's own handler, before it activates Quick Settings.
       // A later UIElement.Tapped subscription cannot cancel an action already
       // performed by this handler.
@@ -1427,9 +1452,12 @@ inline void WINAPI Tapped(void *self, IInspectable const &sender, void *argsSlot
             }
         }
       }
-    } catch (winrt::hresult_error const &error) {
-      Wh_Log(L"Native volume handler: 0x%08X", error.code().value);
     }
+  } catch (winrt::hresult_error const &error) {
+    Wh_Log(L"Native volume handler: 0x%08X", error.code().value);
+  } catch (...) {
+    Wh_Log(L"Tray tap failed, using the native handler");
+  }
   CancelSoundTap();
   originalTapped(self, sender, argsSlot);
 }

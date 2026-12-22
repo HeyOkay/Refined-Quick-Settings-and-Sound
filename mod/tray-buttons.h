@@ -4,6 +4,7 @@
 #include "tray-tip-handoff.h"
 
 namespace native::tray {
+inline bool EnsurePulse(HWND window);
 inline void ReleaseSplitIcons(X::FrameworkElement const &button);
 inline void WatchLanguagePanel(HWND taskbar, C::StackPanel const &panel, Journal &changes);
 inline void DismissLanguageOnPress(HWND overlay);
@@ -732,7 +733,7 @@ inline void SyncButtons(HWND taskbar, bool enabled) noexcept {
       auto root = Root(taskbar);
       auto group = root ? Named(root.Content(), L"ControlCenterButton").try_as<C::ItemsControl>()
                         : nullptr;
-      if (group) {
+      if (group && EnsurePulse(taskbar)) {
         auto split = std::make_unique<SplitTray>();
         if (split->Attach(taskbar, group)) {
           if (!splitBars)

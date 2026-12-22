@@ -283,14 +283,22 @@ struct Runtime {
       return identifiedKind;
     // The title and list live inside the page template, outside its namescope.
     // Avoid walking the device list on each layout update.
-    auto kind = Page::Other;
     auto title = Named(page, L"PageTitle").try_as<C::TextBlock>();
-    if (title && (title.Text() == L"Bluetooth" || title.Text() == L"蓝牙"))
-      kind = Page::Bluetooth;
-    else if ((title && (title.Text() == L"Wi-Fi" || title.Text() == L"WLAN")) ||
-             Named(page, L"WiFiNetworkListGrid"))
+    auto label = title ? title.Text() : winrt::hstring{};
+    auto kind = Page::Other;
+    if (label == L"Wi-Fi" || label == L"WLAN") {
       kind = Page::Network;
-    if (kind != Page::Other || (title && !title.Text().empty())) {
+    } else {
+      auto control = Find(page, [](auto const &e) {
+        return e.Name() == L"WiFiNetworkListGrid" ||
+               winrt::get_class_name(e) == L"ControlCenter.DevicesFlowWrapper";
+      });
+      if (control && control.Name() == L"WiFiNetworkListGrid")
+        kind = Page::Network;
+      else
+        kind = tray::DevicePage(String(ModelValue(control, L"InnerControlType")), label);
+    }
+    if (kind != Page::Other || (!label.empty() && page.ActualWidth() > 0)) {
       identifiedPage = winrt::make_weak(page);
       identifiedKind = kind;
     }

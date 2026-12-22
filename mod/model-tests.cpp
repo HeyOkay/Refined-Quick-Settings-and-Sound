@@ -76,6 +76,34 @@ int main() {
   try {
     {
       using namespace native::tray;
+      // 1 and 2 share a UI thread. Window 3 belongs to another thread.
+      auto owner = [](std::array<int, 3> bars, int root, int pointer = 0) {
+        return TaskbarForIcon(bars, [](int bar) { return bar != 3; },
+                              [=](int bar) { return bar == root; },
+                              [=](int bar) { return bar == pointer; });
+      };
+      if (owner({1, 2, 3}, 2) != 2 || owner({2, 3, 1}, 1) != 1 ||
+          owner({1, 2, 3}, 2, 1) != 2 || owner({3, 2, 1}, 3) != 0 ||
+          owner({1, 2, 3}, 0) != 0 || owner({1, 2, 3}, 0, 2) != 2 ||
+          TaskbarForIcon(std::array{1, 3}, [](int bar) { return bar == 1; },
+                         [](int) { return false; }, [](int) { return false; }) != 1)
+        return 90;
+      std::puts("PASS: taskbar owner follows the loaded root, ignores Z-order and rejects ambiguous loads");
+      for (auto title : {L"", L"藍牙", L"任意の表示名"}) {
+        auto page = DevicePage(L"Bluetooth", title);
+        if (ActiveButton(page) != TrayPart::Bluetooth ||
+            ActionFor(TrayPart::Bluetooth, page) != PanelAction::Dismiss)
+          return 91;
+      }
+      if (DevicePage(L"Cast", L"Bluetooth") != PanelPage::Other ||
+          DevicePage(L"Project", L"") != PanelPage::Other ||
+          DevicePage(L"AudioSharing", L"藍牙") != PanelPage::Other ||
+          DevicePage(L"", L"Bluetooth") != PanelPage::Bluetooth ||
+          DevicePage(L"", L"蓝牙") != PanelPage::Bluetooth ||
+          DevicePage(L"", L"藍牙") != PanelPage::Bluetooth ||
+          DevicePage(L"", L"") != PanelPage::Other)
+        return 92;
+      std::puts("PASS: Bluetooth uses the device page type across languages and excludes other wrappers");
       if (EncodeOrder(defaultOrder) != 31245 || DecodeOrder(0) != defaultOrder ||
           EncodeOrder(DecodeOrder(12345)) != 12345)
         return 30;

@@ -142,7 +142,6 @@ class SoundPage {
   winrt::event_token animationTick_{};
   double start_ = 0;
   double from_ = 0, to_ = 0, arrowStart_ = 0;
-  X::Media::Animation::Storyboard gearStory_{nullptr};
   C::TextBlock pageTitle_{nullptr};
   // VM rows on opening: the new page first shows the previous session list, then
   // the shell replaces it; the rows are hidden until the list settles, then fade.
@@ -1045,9 +1044,8 @@ class SoundPage {
     // entrance/reposition transitions would continue after the preflight pass.
     Set(mixerList_, C::ItemsControl::ItemContainerTransitionsProperty(),
         X::Media::Animation::TransitionCollection());
-    // First Sound page in this shell process opens with VM collapsed: the shell
-    // loads mixer rows last and asynchronously. The saved state is not changed
-    // and applies from the next opening; a click saves the new state as usual.
+    // The shell loads mixer rows asynchronously. Start collapsed on the first
+    // opening per UI thread and honor the saved state on subsequent openings.
     expanded_ = OpenMixerExpanded();
     soundOpenedOnce = true;
     ApplyExpanded(false);
@@ -2898,8 +2896,6 @@ public:
       animation_.Tick(animationTick_);
       animation_ = nullptr;
     }
-    if (gearStory_)
-      gearStory_.Stop();
     pickerShapeJournal_.Restore();
     gearJournal_.Restore();
     spatialVisibilityJournal_.Restore();
@@ -2960,8 +2956,6 @@ public:
       animation_.Tick(animationTick_);
       animation_ = nullptr;
     }
-    if (gearStory_)
-      gearStory_.Stop();
     pickerShapeJournal_.Restore();
     gearJournal_.Restore();
     spatialVisibilityJournal_.undo.clear();

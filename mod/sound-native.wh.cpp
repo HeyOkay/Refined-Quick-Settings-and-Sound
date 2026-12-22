@@ -54,7 +54,7 @@ and restores the original layout when disabled.
 - The "Sound output" page is now simply "Sound".
 - Change the output and input devices and the spatial sound provider from
   dropdown lists.
-- Below them is a reworked Volume mixer for the apps. It starts collapsed the first time Sound opens in each ShellHost process and remembers its state on subsequent openings.
+- The app volume mixer starts collapsed the first time you open Sound on each ShellHost UI thread. It remembers its state on subsequent openings.
 - **Microphone volume** defaults to **Auto**. A slider appears above system volume when the selected microphone has an adjustable level. The button on the left mutes and unmutes the microphone without changing its level.
 - **Microphone settings shortcut** shows the volume percentage by default. **Device settings** replaces it with a button for the selected microphone's Windows settings.
 - **Sound settings shortcut** puts the Windows Sound settings button beside system volume by default. **None (Percentage)** shows the volume percentage. **Device settings** opens the selected output device's settings. Both modes move the Sound settings button to the header.
@@ -73,6 +73,10 @@ and restores the original layout when disabled.
 - **More sound settings** in the volume icon menu opens the classic Sound Control Panel.
 - Device Manager is available in the network and battery icon menus.
 - **Alternative icons** lets you choose icons for each location. Ethernet uses its Windows icon by default. The other alternative icons are enabled.
+
+**Compatibility.** Keep [Separate System Tray Icons](https://github.com/ramensoftware/windhawk-mods/blob/main/mods/separate-system-tray-icons.wh.cpp) disabled while using Refined’s separate buttons. Both replace the same Windows tray group. Refined uses the Windows button template, supports dragging buttons directly on the taskbar and keeps the active button in sync with Quick Settings and the redesigned Sound page.
+
+If HaloBattery is running, Refined recognizes its rings to coordinate tooltips and dismiss the current panel when you click a ring. HaloBattery is optional.
 
 The interface is available in English, Russian, Spanish, German, Brazilian Portuguese and Simplified Chinese.
 

@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 
 namespace native::tray {
 // Stable IDs for Windhawk storage, independent of display names and locale.
@@ -10,6 +11,35 @@ namespace native::tray {
 enum class TrayPart { None, Bluetooth, Network, Sound, Battery, Quick, Combined, Notifications, Overflow, Outside };
 enum class PanelPage { Closed, Quick, Bluetooth, Network, Sound, Other };
 enum class PanelAction { Open, Dismiss, SwitchToQuick, WaitForQuickHide };
+
+// Several taskbars can share an Explorer UI thread. Only a pointer tap may
+// disambiguate by position when the XAML root isn't available.
+template <class Windows, class Local, class MatchesRoot, class UnderPointer>
+auto TaskbarForIcon(Windows const &windows, Local local, MatchesRoot matches, UnderPointer hovered) {
+  typename Windows::value_type only{}, underPointer{};
+  bool multiple = false;
+  for (auto window : windows) {
+    if (!local(window))
+      continue;
+    if (matches(window))
+      return window;
+    if (hovered(window))
+      underPointer = window;
+    if (only)
+      multiple = true;
+    only = window;
+  }
+  return multiple ? underPointer : only;
+}
+
+inline PanelPage DevicePage(std::wstring_view innerType, std::wstring_view title) {
+  // The same wrapper also hosts Cast and Project. Prefer its non-localized
+  // template value, with the old title check for shells without metadata.
+  if (!innerType.empty())
+    return innerType == L"Bluetooth" ? PanelPage::Bluetooth : PanelPage::Other;
+  return title == L"Bluetooth" || title == L"蓝牙" || title == L"藍牙"
+             ? PanelPage::Bluetooth : PanelPage::Other;
+}
 
 // The shell opens Quick Settings asynchronously after dismissing an L2.
 // A newer tray press can land in the gap between the two windows.
