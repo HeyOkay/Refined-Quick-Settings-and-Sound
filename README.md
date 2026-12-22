@@ -2,11 +2,7 @@
 
 [Русский](docs/README.ru.md) · [Changelog](docs/CHANGELOG.md)
 
-![Reordering the separate tray icons](docs/assets/preview-tray.webp)
-
-![Adjusting volume in Quick Settings and switching to Sound](docs/assets/preview-quick-settings.webp)
-
-![Collapsing and expanding the volume mixer in Sound](docs/assets/preview-sound.webp)
+![Quick Settings, the Sound mixer and drag-and-drop tray icons](docs/assets/preview-1.0.0.gif)
 
 Choose how Quick Settings and the volume mixer look in Windows 11. Open Sound, Bluetooth devices or available networks with one click, then drag the tray icons into the order you want.
 

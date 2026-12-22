@@ -26,15 +26,15 @@
 /*
 # Refined Quick Settings, Sound & Separate Tray Icons
 
-![Reordering the separate tray icons](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-tray.webp)
+![Quick Settings, the Sound mixer and drag-and-drop tray icons](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-1.0.0.gif)
 
-![Adjusting volume in Quick Settings and switching to Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-quick-settings.webp)
+Choose how Quick Settings and the volume mixer look in Windows 11.
+Open Sound, Bluetooth devices or available networks with one click,
+then drag the tray icons into the order you want.
 
-![Collapsing and expanding the volume mixer in Sound](https://raw.githubusercontent.com/HeyOkay/Refined-Quick-Settings-and-Sound/main/docs/assets/preview-sound.webp)
-
-Choose how Quick Settings and the volume mixer look in Windows 11. Open Sound, Bluetooth devices or available networks with one click, then drag the tray icons into the order you want.
-
-The mod uses the native Windows panels and taskbar, keeps your theme and Acrylic effects, and restores the original layout when disabled.
+The mod uses the native Windows panels and taskbar,
+keeps your theme and Acrylic effects,
+and restores the original layout when disabled.
 
 ## Features
 
